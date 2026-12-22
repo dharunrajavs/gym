@@ -1,0 +1,25 @@
+# Dependencies & build artifacts
+node_modules/
+dist/
+functions/lib/
+ai-service/.venv/
+**/__pycache__/
+*.pyc
+
+# Environment & Firebase project secrets (never commit credentials)
+.env
+.env.*
+!.env.example
+.firebaserc
+!.firebaserc.example
+*serviceAccount*.json
+*service-account*.json
+*-firebase-adminsdk-*.json
+
+# Firebase CLI & Emulator logs/cache
+.firebase/
+firebase-debug.log*
+firestore-debug.log*
+ui-debug.log*
+pubsub-debug.log*
+*.log

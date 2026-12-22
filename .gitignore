@@ -1,0 +1,35 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+dist-ssr/
+functions/lib/
+ai-service/.venv/
+.venv/
+venv/
+**/__pycache__/
+*.py[cod]
+
+# Environment files & credentials (never commit secrets)
+.env
+.env.*
+!.env.example
+.firebaserc
+!.firebaserc.example
+*serviceAccount*.json
+*service-account*.json
+*-firebase-adminsdk-*.json
+*.pem
+*.key
+
+# Firebase CLI & Emulator artifacts
+.firebase/
+*-debug.log*
+*.log
+
+# Local archives & editor files
+*.zip
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
