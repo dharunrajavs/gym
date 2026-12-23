@@ -29,8 +29,23 @@ function getRouteMeta(pathname: string): RouteMeta {
   if (pathname.startsWith('/admin/dashboard')) {
     return { title: 'Administrator Dashboard', breadcrumb: ['Home', 'Admin Dashboard'] };
   }
+  if (pathname.startsWith('/trainer/trainees')) {
+    return { title: 'Trainee Management', breadcrumb: ['Home', 'Trainees'] };
+  }
+  if (pathname.startsWith('/trainer/workout-plans')) {
+    return { title: 'Workout Plans & Logs', breadcrumb: ['Home', 'Workout Plans'] };
+  }
+  if (pathname.startsWith('/trainer/nutrition-plans')) {
+    return { title: 'Nutrition Plans & Meal Logs', breadcrumb: ['Home', 'Nutrition Plans'] };
+  }
   if (pathname.startsWith('/trainer/dashboard')) {
     return { title: 'Trainer Dashboard', breadcrumb: ['Home', 'Trainer Dashboard'] };
+  }
+  if (pathname.startsWith('/trainee/workouts')) {
+    return { title: 'Workouts & Logs', breadcrumb: ['Home', 'Workouts'] };
+  }
+  if (pathname.startsWith('/trainee/nutrition')) {
+    return { title: 'Nutrition & Meal Logs', breadcrumb: ['Home', 'Nutrition'] };
   }
   if (pathname.startsWith('/trainee/dashboard')) {
     return { title: 'My Fitness Dashboard', breadcrumb: ['Home', 'Trainee Dashboard'] };
@@ -83,6 +98,34 @@ function getRouteMeta(pathname: string): RouteMeta {
   return { title: 'PulseTrack Pro', breadcrumb: ['Home'] };
 }
 
+const ADMIN_HIDDEN_PREFIXES = [
+  '/workout-plans',
+  '/nutrition-plans',
+  '/meal-logs',
+  '/workout-logs',
+  '/measurements',
+  '/progress',
+  '/ai-insights',
+];
+
+const TRAINER_REDIRECT_MAP: Array<[string, string]> = [
+  ['/meal-logs', '/trainer/nutrition-plans?tab=logs'],
+  ['/workout-logs', '/trainer/workout-plans?tab=logs'],
+  ['/measurements', '/trainer/trainees'],
+  ['/progress', '/trainer/trainees'],
+  ['/feedback', '/trainer/dashboard'],
+];
+
+const TRAINEE_REDIRECT_MAP: Array<[string, string]> = [
+  ['/workout-logs', '/trainee/workouts?tab=logs'],
+  ['/workout-plans', '/trainee/workouts'],
+  ['/meal-logs', '/trainee/nutrition?tab=logs'],
+  ['/nutrition-plans', '/trainee/nutrition'],
+  ['/measurements', '/trainee/dashboard#measurements'],
+  ['/progress', '/trainee/dashboard#progress'],
+  ['/feedback', '/trainee/dashboard#feedback'],
+];
+
 export function Navbar({ onOpenMobileMenu }: NavbarProps) {
   const { user, logout, getDashboardHome } = useAuth();
   const location = useLocation();
@@ -123,27 +166,48 @@ export function Navbar({ onOpenMobileMenu }: NavbarProps) {
   const unreadCount = notifications.filter((n) => !n.isRead).length;
 
   const quickLinks = useMemo(() => {
-    const pages = [
-      { label: 'Workout Plans', to: '/workout-plans', hint: 'Programs & exercises' },
-      { label: 'Nutrition Plans', to: '/nutrition-plans', hint: 'Daily meal schedules' },
-      { label: 'Meal Logs', to: '/meal-logs', hint: 'Meal adherence & intake' },
-      { label: 'Workout Schedule', to: '/schedule', hint: 'Calendar & sessions' },
-      { label: 'Workout Logs', to: '/workout-logs', hint: 'Completion tracking' },
-      { label: 'Body Measurements', to: '/measurements', hint: 'Weight, BMI & circumference' },
-      { label: 'Progress Reports', to: '/progress', hint: 'Analytics & trends' },
-      { label: 'AI Insights', to: '/ai-insights', hint: 'FastAPI adherence & review flags' },
-      { label: 'Feedback & Follow-Up', to: '/feedback', hint: 'Trainer reviews & timeline' },
-    ];
-    if (user?.role === 'admin' || user?.role === 'trainer') {
-      pages.unshift({ label: 'Trainees', to: '/trainees', hint: 'Roster & profiles' });
-    }
-    if (user?.role === 'admin') {
-      pages.unshift({ label: 'Trainers', to: '/trainers', hint: 'Coaching staff' });
-      pages.push({ label: 'Audit & Access', to: '/audit-logs', hint: 'Security logs & staff' });
-    }
+    const role = user?.role;
+    const pages =
+      role === 'admin'
+        ? [
+            { label: 'Dashboard', to: '/admin/dashboard', hint: 'Studio oversight' },
+            { label: 'Trainees', to: '/trainees', hint: 'Roster & profiles' },
+            { label: 'Trainers', to: '/trainers', hint: 'Coaching staff' },
+            { label: 'Workout Schedule', to: '/schedule', hint: 'Calendar & sessions' },
+            { label: 'Feedback & Follow-Up', to: '/feedback', hint: 'Unresolved follow-ups' },
+            { label: 'Audit & Access', to: '/audit-logs', hint: 'Security logs & staff' },
+            { label: 'Settings', to: '/settings', hint: 'Preferences & profile' },
+          ]
+        : role === 'trainer'
+          ? [
+              { label: 'Dashboard', to: '/trainer/dashboard', hint: 'Coaching overview' },
+              { label: 'Trainees', to: '/trainees', hint: 'Measurements & progress tabs' },
+              { label: 'Workout Plans', to: '/workout-plans', hint: 'Includes Workout Logs tab' },
+              { label: 'Nutrition Plans', to: '/nutrition-plans', hint: 'Includes Meal Logs tab' },
+              { label: 'Workout Schedule', to: '/schedule', hint: 'Calendar & sessions' },
+              { label: 'AI Insights', to: '/ai-insights', hint: 'Assigned AI coaching briefs' },
+              { label: 'Settings', to: '/settings', hint: 'Preferences & profile' },
+            ]
+          : role === 'trainee'
+          ? [
+              { label: 'Dashboard', to: '/trainee/dashboard', hint: 'Progress, measurements & coach' },
+              { label: 'Workouts', to: '/trainee/workouts', hint: 'Plans, Start/Finish & logs' },
+              { label: 'Nutrition', to: '/trainee/nutrition', hint: 'Meal plans & logs' },
+              { label: 'Schedule', to: '/schedule', hint: 'Upcoming workout sessions' },
+              { label: 'AI Insights', to: '/ai-insights', hint: 'Personal session coach' },
+              { label: 'Settings', to: '/settings', hint: 'Preferences & profile' },
+            ]
+          : [
+              { label: 'Nutrition Plans', to: '/nutrition-plans', hint: 'Daily meal schedules' },
+              { label: 'Meal Logs', to: '/meal-logs', hint: 'Meal adherence & intake' },
+              { label: 'Body Measurements', to: '/measurements', hint: 'Weight, BMI & circumference' },
+              { label: 'Progress Reports', to: '/progress', hint: 'Analytics & trends' },
+              { label: 'AI Insights', to: '/ai-insights', hint: 'Staff nutrition analytics' },
+              { label: 'Settings', to: '/settings', hint: 'Preferences & profile' },
+            ];
 
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return { pages: pages.slice(0, 5), matchedTrainees: [] as Trainee[] };
+    if (!q) return { pages: pages.slice(0, 6), matchedTrainees: [] as Trainee[] };
 
     return {
       pages: pages.filter(
@@ -343,7 +407,33 @@ export function Navbar({ onOpenMobileMenu }: NavbarProps) {
                       type="button"
                       onClick={() => {
                         setNotifOpen(false);
-                        if (n.link) navigate(n.link);
+                        if (!n.link) return;
+                        if (
+                          user?.role === 'admin' &&
+                          ADMIN_HIDDEN_PREFIXES.some((prefix) => n.link?.startsWith(prefix))
+                        ) {
+                          navigate('/admin/dashboard');
+                          return;
+                        }
+                        if (user?.role === 'trainer') {
+                          const mapped = TRAINER_REDIRECT_MAP.find(([prefix]) =>
+                            n.link?.startsWith(prefix)
+                          );
+                          if (mapped) {
+                            navigate(mapped[1]);
+                            return;
+                          }
+                        }
+                        if (user?.role === 'trainee') {
+                          const mapped = TRAINEE_REDIRECT_MAP.find(([prefix]) =>
+                            n.link?.startsWith(prefix)
+                          );
+                          if (mapped) {
+                            navigate(mapped[1]);
+                            return;
+                          }
+                        }
+                        navigate(n.link);
                       }}
                       className={`flex w-full flex-col gap-1 px-4 py-3 text-left transition-colors hover:bg-zinc-800/70 cursor-pointer ${
                         n.isRead ? 'bg-zinc-900' : 'bg-red-950/20'

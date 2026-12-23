@@ -438,7 +438,7 @@ export function MeasurementsPage() {
       {/* Measurement Trends Chart */}
       {selectedTraineeId !== 'all' && trendData.length >= 2 && (
         <Card
-          title="Measurement Trends (Sample)"
+          title={isSample ? 'Measurement Trends (Sample)' : 'Measurement Trends'}
           description="Chronological progression in kg and cm"
         >
           <div className="h-64 w-full">

@@ -179,13 +179,15 @@ export function RoleAiAssistantPanel({
             <StatusBadge
               label={liveCountdown.statusLabel}
               tone={
-                liveCountdown.phase === 'check_in_open' || liveCountdown.phase === 'in_progress'
-                  ? 'success'
-                  : liveCountdown.phase === 'ended_missed'
-                    ? 'error'
-                    : liveCountdown.phase === 'excused'
-                      ? 'warning'
-                      : 'indigo'
+                liveCountdown.statusLabel.includes('Not Ended')
+                  ? 'warning'
+                  : liveCountdown.phase === 'check_in_open' || liveCountdown.phase === 'in_progress'
+                    ? 'success'
+                    : liveCountdown.phase === 'ended_missed'
+                      ? 'error'
+                      : liveCountdown.phase === 'excused'
+                        ? 'warning'
+                        : 'indigo'
               }
             />
           </div>

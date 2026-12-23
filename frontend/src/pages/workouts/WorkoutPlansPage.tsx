@@ -1,6 +1,7 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import {
   CheckCircle2,
+  ClipboardCheck,
   Dumbbell,
   Edit2,
   Eye,
@@ -14,6 +15,7 @@ import {
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useFieldArray, useForm } from 'react-hook-form';
 import type { Resolver } from 'react-hook-form';
+import { useSearchParams } from 'react-router-dom';
 import { z } from 'zod';
 import {
   Button,
@@ -31,12 +33,14 @@ import {
   SearchBar,
   Select,
   StatusBadge,
+  Tabs,
   Textarea,
   TraineeWorkoutActionButton,
   getStatusTone,
   notify,
 } from '../../components/ui';
 import type { DataTableColumn } from '../../components/ui';
+import { WorkoutLogsPage } from '../logs/WorkoutLogsPage';
 import { useAuth } from '../../context/useAuth';
 import {
   scheduleService,
@@ -60,9 +64,11 @@ import {
   formatDateTime,
   formatTimeRange12Hour,
   getTodayIso,
-  SESSION_STATUS_LABELS,
 } from '../../utils/formatters';
-import { resolveEffectiveScheduleStatus } from '../../utils/scheduleStatus';
+import {
+  getScheduleDisplayBadge,
+  resolveEffectiveScheduleStatus,
+} from '../../utils/scheduleStatus';
 
 const exerciseSchema = z.object({
   id: z.string(),
@@ -97,6 +103,12 @@ type WorkoutPlanFormValues = z.infer<typeof workoutPlanSchema>;
 
 export function WorkoutPlansPage() {
   const { user } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const showLogsTab = user?.role === 'trainer' || user?.role === 'trainee';
+  const activeTab = showLogsTab && searchParams.get('tab') === 'logs' ? 'logs' : 'plans';
+  const setActiveTab = (tab: string) => {
+    setSearchParams(tab === 'logs' ? { tab: 'logs' } : {}, { replace: true });
+  };
   const canEdit = user?.role === 'admin' || user?.role === 'trainer';
   const canApprove = user?.role === 'admin';
 
@@ -503,10 +515,10 @@ export function WorkoutPlansPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Workout Plans"
+        title={showLogsTab ? 'Workouts & Logs' : 'Workout Plans'}
         subtitle="Create structured training templates, manage exercise blocks, track revisions, and assign plans to trainees."
         actions={
-          canEdit && (
+          canEdit && activeTab === 'plans' && (
             <Button leftIcon={<Plus className="h-4 w-4" />} onClick={openCreateModal}>
               Create Workout Plan
             </Button>
@@ -515,6 +527,31 @@ export function WorkoutPlansPage() {
       />
 
       {isSample && <SampleDataBanner />}
+
+      {showLogsTab && (
+        <Tabs
+          items={[
+            {
+              id: 'plans',
+              label: user?.role === 'trainee' ? 'My Workouts & Plans' : 'Workout Plans',
+              icon: <Dumbbell className="h-4 w-4" />,
+              badge: plans.length,
+            },
+            {
+              id: 'logs',
+              label: 'Workout Logs',
+              icon: <ClipboardCheck className="h-4 w-4" />,
+            },
+          ]}
+          activeTab={activeTab}
+          onChange={setActiveTab}
+        />
+      )}
+
+      {showLogsTab && activeTab === 'logs' ? (
+        <WorkoutLogsPage embedded />
+      ) : (
+        <>
 
       {/* Trainee Assigned Sessions with Start/Complete Workout */}
       {userRole === 'trainee' && (
@@ -537,6 +574,7 @@ export function WorkoutPlansPage() {
                   nowMs,
                   mySchedules
                 );
+                const display = getScheduleDisplayBadge(raw, resolved.status, nowMs);
                 return (
                   <div
                     key={raw.id}
@@ -546,8 +584,8 @@ export function WorkoutPlansPage() {
                       <div className="flex flex-wrap items-center gap-2">
                         <p className="text-sm font-semibold text-zinc-100">{raw.sessionTitle}</p>
                         <StatusBadge
-                          label={SESSION_STATUS_LABELS[resolved.status]}
-                          tone={getStatusTone(resolved.status)}
+                          label={display.label}
+                          tone={display.isTimeCompletedNotEnded ? 'warning' : getStatusTone(resolved.status)}
                         />
                       </div>
                       <p className="text-xs text-zinc-400 tabular-nums">
@@ -748,6 +786,8 @@ export function WorkoutPlansPage() {
             </Card>
           ))}
         </div>
+      )}
+        </>
       )}
 
       {/* Create / Edit Workout Plan Modal */}

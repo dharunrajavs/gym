@@ -1649,8 +1649,16 @@ export const analyticsService = {
   > {
     if (!IS_MOCK_DATA_MODE) {
       const caller = await getFirebaseCaller();
+      // Admin dashboard uses operational oversight endpoints directly; avoid orphaned coaching queries.
+      if (caller.role === 'admin') {
+        return firebaseResult({
+          activityFeed: [],
+          traineeGrowth: [],
+          weeklyCompletion: [],
+        });
+      }
       const [trainees, logs, schedules, feedback] = await Promise.all([
-        caller.role === 'admin' || caller.role === 'trainer'
+        caller.role === 'trainer'
           ? firebaseTraineeService.list(caller.role, caller.uid)
           : Promise.resolve([]),
         firebaseWorkoutLogService.list(caller.role, caller.uid),
@@ -1776,6 +1784,15 @@ export const analyticsService = {
         traineeGrowth,
         weeklyCompletion,
       });
+    }
+    if (getMockCallerRole() === 'admin') {
+      return simulateLatency(
+        mockResult({
+          activityFeed: [],
+          traineeGrowth: [],
+          weeklyCompletion: [],
+        })
+      );
     }
     const db = getMockDb();
     return simulateLatency(

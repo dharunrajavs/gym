@@ -55,7 +55,7 @@ const CATEGORY_OPTIONS: Array<{ value: string; label: string }> = [
   { value: 'dinner', label: 'Dinner' },
 ];
 
-export function MealLogsPage() {
+export function MealLogsPage({ embedded = false }: { embedded?: boolean } = {}) {
   const { user } = useAuth();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -245,19 +245,33 @@ export function MealLogsPage() {
 
   return (
     <div className="space-y-6">
-      <PageHeader
-        title="Meal Logs"
-        subtitle="Track daily meal completion, actual caloric intake, and nutrition plan adherence."
-        actions={
-          canCreateMealLog ? (
-            <Button leftIcon={<Plus className="h-4 w-4" />} onClick={openLogModal}>
+      {embedded ? (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-xs text-zinc-400">
+            Track daily meal completion, actual caloric intake, and nutrition plan adherence.
+          </p>
+          {canCreateMealLog && (
+            <Button size="sm" leftIcon={<Plus className="h-4 w-4" />} onClick={openLogModal}>
               Log Meal
             </Button>
-          ) : null
-        }
-      />
-
-      {isSample && <SampleDataBanner />}
+          )}
+        </div>
+      ) : (
+        <>
+          <PageHeader
+            title="Meal Logs"
+            subtitle="Track daily meal completion, actual caloric intake, and nutrition plan adherence."
+            actions={
+              canCreateMealLog ? (
+                <Button leftIcon={<Plus className="h-4 w-4" />} onClick={openLogModal}>
+                  Log Meal
+                </Button>
+              ) : null
+            }
+          />
+          {isSample && <SampleDataBanner />}
+        </>
+      )}
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard

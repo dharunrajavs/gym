@@ -1,8 +1,18 @@
 import { zodResolver } from '@hookform/resolvers/zod';
-import { Apple, CheckCircle2, Edit2, Eye, Plus, ShieldCheck, UserPlus } from 'lucide-react';
+import {
+  Apple,
+  CheckCircle2,
+  Edit2,
+  Eye,
+  Plus,
+  ShieldCheck,
+  UserPlus,
+  Utensils,
+} from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useFieldArray, useForm } from 'react-hook-form';
 import type { Resolver } from 'react-hook-form';
+import { useSearchParams } from 'react-router-dom';
 import { z } from 'zod';
 import {
   Button,
@@ -19,10 +29,12 @@ import {
   SearchBar,
   Select,
   StatusBadge,
+  Tabs,
   Textarea,
   getStatusTone,
   notify,
 } from '../../components/ui';
+import { MealLogsPage } from './MealLogsPage';
 import { useAuth } from '../../context/useAuth';
 import { nutritionPlanService, traineeService } from '../../services/apiService';
 import type {
@@ -86,6 +98,12 @@ type NutritionFormValues = z.infer<typeof nutritionSchema>;
 
 export function NutritionPlansPage() {
   const { user } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const showLogsTab = user?.role === 'trainer' || user?.role === 'trainee';
+  const activeTab = showLogsTab && searchParams.get('tab') === 'logs' ? 'logs' : 'plans';
+  const setActiveTab = (tab: string) => {
+    setSearchParams(tab === 'logs' ? { tab: 'logs' } : {}, { replace: true });
+  };
   const canEdit =
     user?.role === 'admin' ||
     user?.role === 'trainer' ||
@@ -364,10 +382,10 @@ export function NutritionPlansPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Nutrition Plans"
+        title={showLogsTab ? 'Nutrition & Meal Logs' : 'Nutrition Plans'}
         subtitle="Manage daily meal schedules across all five meal windows with professional dietitian approval tracking."
         actions={
-          canEdit && (
+          canEdit && activeTab === 'plans' && (
             <Button leftIcon={<Plus className="h-4 w-4" />} onClick={openCreate}>
               Create Nutrition Plan
             </Button>
@@ -377,6 +395,30 @@ export function NutritionPlansPage() {
 
       {isSample && <SampleDataBanner />}
 
+      {showLogsTab && (
+        <Tabs
+          items={[
+            {
+              id: 'plans',
+              label: 'Nutrition Plans',
+              icon: <Apple className="h-4 w-4" />,
+              badge: plans.length,
+            },
+            {
+              id: 'logs',
+              label: 'Meal Logs',
+              icon: <Utensils className="h-4 w-4" />,
+            },
+          ]}
+          activeTab={activeTab}
+          onChange={setActiveTab}
+        />
+      )}
+
+      {showLogsTab && activeTab === 'logs' ? (
+        <MealLogsPage embedded />
+      ) : (
+        <>
       <div className="flex flex-col gap-3 rounded-xl border border-zinc-800 bg-zinc-900/90 p-4 shadow-2xs sm:flex-row sm:items-center sm:justify-between">
         <SearchBar
           value={search}
@@ -504,6 +546,8 @@ export function NutritionPlansPage() {
             </Card>
           ))}
         </div>
+      )}
+        </>
       )}
 
       {/* Daily Meal Schedule Modal */}

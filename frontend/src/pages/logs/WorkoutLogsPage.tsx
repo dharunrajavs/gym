@@ -55,8 +55,10 @@ const logFormSchema = z.object({
 
 type LogFormValues = z.infer<typeof logFormSchema>;
 
-export function WorkoutLogsPage() {
+export function WorkoutLogsPage({ embedded = false }: { embedded?: boolean } = {}) {
   const { user } = useAuth();
+  const userId = user?.id;
+  const userRole = user?.role;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [isSample, setIsSample] = useState(true);
@@ -96,12 +98,12 @@ export function WorkoutLogsPage() {
       ]);
       let visibleLogs = lRes.data;
       let visibleSchedules = sRes.data;
-      if (user?.role === 'trainer') {
-        visibleLogs = visibleLogs.filter((l) => l.trainerId === user.id);
-        visibleSchedules = visibleSchedules.filter((s) => s.trainerId === user.id);
-      } else if (user?.role === 'trainee') {
-        visibleLogs = visibleLogs.filter((l) => l.traineeId === user.id);
-        visibleSchedules = visibleSchedules.filter((s) => s.traineeId === user.id);
+      if (userRole === 'trainer') {
+        visibleLogs = visibleLogs.filter((l) => l.trainerId === userId);
+        visibleSchedules = visibleSchedules.filter((s) => s.trainerId === userId);
+      } else if (userRole === 'trainee') {
+        visibleLogs = visibleLogs.filter((l) => l.traineeId === userId);
+        visibleSchedules = visibleSchedules.filter((s) => s.traineeId === userId);
       }
       setLogs(visibleLogs);
       setSchedules(visibleSchedules);
@@ -113,11 +115,45 @@ export function WorkoutLogsPage() {
     } finally {
       setLoading(false);
     }
-  }, [user?.id, user?.role]);
+  }, [userId, userRole]);
 
   useEffect(() => {
-    void loadData();
-  }, [loadData]);
+    let active = true;
+    Promise.all([
+      workoutLogService.list(),
+      traineeService.list(),
+      workoutPlanService.list(),
+      scheduleService.list(),
+    ])
+      .then(([lRes, tRes, pRes, sRes]) => {
+        if (!active) return;
+        let visibleLogs = lRes.data;
+        let visibleSchedules = sRes.data;
+        if (userRole === 'trainer') {
+          visibleLogs = visibleLogs.filter((l) => l.trainerId === userId);
+          visibleSchedules = visibleSchedules.filter((s) => s.trainerId === userId);
+        } else if (userRole === 'trainee') {
+          visibleLogs = visibleLogs.filter((l) => l.traineeId === userId);
+          visibleSchedules = visibleSchedules.filter((s) => s.traineeId === userId);
+        }
+        setLogs(visibleLogs);
+        setSchedules(visibleSchedules);
+        setTrainees(tRes.data);
+        setPlans(pRes.data);
+        setIsSample(lRes.isSampleData);
+        setError(null);
+      })
+      .catch((err: unknown) => {
+        if (!active) return;
+        setError(err instanceof Error ? err.message : 'Unable to load workout logs.');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [userId, userRole]);
 
   const filteredLogs = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -147,7 +183,7 @@ export function WorkoutLogsPage() {
       scheduledExercisesText: defaultPlan
         ? defaultPlan.exercises.map((e) => e.name).join(', ')
         : '',
-      status: 'completed',
+      status: userRole === 'trainee' ? 'unreported' : 'completed',
       durationMinutes: 50,
       perceivedExertion: 7,
       traineeNotes: '',
@@ -180,6 +216,26 @@ export function WorkoutLogsPage() {
       .map((s) => s.trim())
       .filter(Boolean);
 
+    const matchedCompletedSchedule =
+      userRole === 'trainee' && !editingLog
+        ? schedules.find(
+            (s) =>
+              s.traineeId === values.traineeId &&
+              s.date === values.workoutDate &&
+              s.workoutPlanId === values.workoutPlanId &&
+              s.status === 'completed'
+          )
+        : undefined;
+    // Prevent trainees from manually spoofing Completed status outside Start/Complete check-in flow.
+    const safeStatus: WorkoutLogStatus =
+      userRole === 'trainee'
+        ? editingLog
+          ? editingLog.status
+          : matchedCompletedSchedule
+            ? 'completed'
+            : 'unreported'
+        : (values.status as WorkoutLogStatus);
+
     try {
       if (editingLog) {
         const res = await workoutLogService.update(editingLog.id, {
@@ -187,17 +243,18 @@ export function WorkoutLogsPage() {
           workoutPlanId: values.workoutPlanId,
           workoutPlanName: plan?.name ?? editingLog.workoutPlanName,
           scheduledExercises: exercisesList,
-          status: values.status as WorkoutLogStatus,
+          status: safeStatus,
           durationMinutes: values.durationMinutes,
           perceivedExertion:
             values.perceivedExertion === '' ? undefined : Number(values.perceivedExertion),
           traineeNotes: values.traineeNotes,
-          trainerNotes: values.trainerNotes,
+          ...(userRole !== 'trainee' ? { trainerNotes: values.trainerNotes } : {}),
         });
         setLogs((prev) => prev.map((l) => (l.id === res.data.id ? res.data : l)));
         notify.success('Workout log updated');
       } else {
         const res = await workoutLogService.create({
+          ...(matchedCompletedSchedule ? { scheduleId: matchedCompletedSchedule.id } : {}),
           traineeId: values.traineeId,
           traineeName: trainee?.name ?? user?.name ?? 'Trainee',
           trainerId:
@@ -207,7 +264,7 @@ export function WorkoutLogsPage() {
           workoutPlanName: plan?.name ?? 'Workout Plan',
           scheduledExercises: exercisesList,
           actualDetails:
-            values.status === 'completed'
+            safeStatus === 'completed'
               ? exercisesList.map((name) => ({
                   exerciseName: name,
                   plannedSets: 3,
@@ -216,12 +273,12 @@ export function WorkoutLogsPage() {
                   actualReps: '10, 10, 10',
                 }))
               : [],
-          durationMinutes: values.status === 'completed' ? values.durationMinutes : 0,
+          durationMinutes: safeStatus === 'completed' ? values.durationMinutes : 0,
           perceivedExertion:
             values.perceivedExertion === '' ? undefined : Number(values.perceivedExertion),
-          status: values.status as WorkoutLogStatus,
+          status: safeStatus,
           traineeNotes: values.traineeNotes,
-          trainerNotes: values.trainerNotes,
+          ...(userRole !== 'trainee' ? { trainerNotes: values.trainerNotes } : {}),
         });
         setLogs((prev) => [res.data, ...prev]);
         notify.success('Workout log recorded');
@@ -304,17 +361,29 @@ export function WorkoutLogsPage() {
 
   return (
     <div className="space-y-6">
-      <PageHeader
-        title="Workout Logs"
-        subtitle="Track completed, missed, excused, and unreported workout sessions with exercise-level details."
-        actions={
-          <Button leftIcon={<Plus className="h-4 w-4" />} onClick={openAddModal}>
+      {embedded ? (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-xs text-zinc-400">
+            Track completed, missed, excused, and unreported workout sessions across your assigned roster.
+          </p>
+          <Button size="sm" leftIcon={<Plus className="h-4 w-4" />} onClick={openAddModal}>
             Log Workout
           </Button>
-        }
-      />
-
-      {isSample && <SampleDataBanner />}
+        </div>
+      ) : (
+        <>
+          <PageHeader
+            title="Workout Logs"
+            subtitle="Track completed, missed, excused, and unreported workout sessions with exercise-level details."
+            actions={
+              <Button leftIcon={<Plus className="h-4 w-4" />} onClick={openAddModal}>
+                Log Workout
+              </Button>
+            }
+          />
+          {isSample && <SampleDataBanner />}
+        </>
+      )}
 
       {user && (user.role === 'trainer' || user.role === 'admin') && (
         <RoleAiAssistantPanel
@@ -483,14 +552,29 @@ export function WorkoutLogsPage() {
               required
               {...register('workoutPlanId')}
             />
-            <Select
-              label="Completion status"
-              options={Object.entries(WORKOUT_LOG_STATUS_LABELS).map(([value, label]) => ({
-                value,
-                label,
-              }))}
-              {...register('status')}
-            />
+            {userRole === 'trainee' ? (
+              <div className="w-full space-y-1.5">
+                <label className="block text-sm font-medium text-zinc-300">
+                  Completion status
+                </label>
+                <div className="flex h-10 items-center justify-between rounded-lg border border-zinc-800 bg-zinc-900 px-3 text-xs text-zinc-400">
+                  <StatusBadge
+                    label={WORKOUT_LOG_STATUS_LABELS[editingLog ? editingLog.status : 'unreported']}
+                    tone={getStatusTone(editingLog ? editingLog.status : 'unreported')}
+                  />
+                  <span>Synced from Start/Finish</span>
+                </div>
+              </div>
+            ) : (
+              <Select
+                label="Completion status"
+                options={Object.entries(WORKOUT_LOG_STATUS_LABELS).map(([value, label]) => ({
+                  value,
+                  label,
+                }))}
+                {...register('status')}
+              />
+            )}
             <Input
               label="Duration (minutes)"
               type="number"

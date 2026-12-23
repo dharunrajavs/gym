@@ -659,7 +659,7 @@ export function TraineeDetailPage() {
       {/* Tab 4: Measurements & Progress Charts */}
       {activeTab === 'measurements' && (
         <div className="space-y-6">
-          <Card title="Weight & Waist Progress (Sample)">
+          <Card title={isSample ? 'Weight & Waist Progress (Sample)' : 'Weight & Waist Progress'}>
             {chartData.length < 2 ? (
               <EmptyState
                 title="Insufficient history for trend line"

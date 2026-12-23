@@ -60,6 +60,7 @@ import {
 import {
   getAllowedStatusTransitions,
   getLocalTimeZone,
+  getScheduleDisplayBadge,
   getScheduleTimePhase,
   resolveEffectiveScheduleStatus,
   validateScheduleSlot,
@@ -233,7 +234,8 @@ export function SchedulePage() {
       } else if (userRole === 'trainee') {
         visible = next.filter((s) => s.traineeId === userId);
       }
-      setSchedules(visible);
+      const uniqueVisible = Array.from(new Map(visible.map((s) => [s.id, s])).values());
+      setSchedules(uniqueVisible);
     });
     return unsubscribe;
   }, [userId, userRole]);
@@ -453,7 +455,11 @@ export function SchedulePage() {
           trainerName: effectiveTrainerName,
           workoutPlanName: plan?.name ?? 'Workout Plan',
         });
-        setSchedules((prev) => [res.data, ...prev]);
+        setSchedules((prev) =>
+          prev.some((s) => s.id === res.data.id)
+            ? prev.map((s) => (s.id === res.data.id ? res.data : s))
+            : [res.data, ...prev]
+        );
         notify.success('Workout session scheduled');
       }
       setFormOpen(false);
@@ -669,19 +675,28 @@ export function SchedulePage() {
                           )}
                         </div>
                         <div className="space-y-1">
-                          {daySessions.map((s) => (
-                            <button
-                              key={s.id}
-                              type="button"
-                              onClick={() => {
-                                setStatusReason('');
-                                setDetailSessionId(s.id);
-                              }}
-                              className={`w-full truncate rounded-md border px-1.5 py-1 text-left text-[11px] font-medium transition-opacity hover:opacity-85 cursor-pointer ${STATUS_PILL_CLASSES[s.status]}`}
-                            >
-                              {formatTime12Hour(s.startTime)} {(s.traineeName || 'Trainee').split(' ')[0]}
-                            </button>
-                          ))}
+                          {daySessions.map((s) => {
+                            const display = getScheduleDisplayBadge(s, s.status, nowMs);
+                            return (
+                              <button
+                                key={s.id}
+                                type="button"
+                                title={display.label}
+                                onClick={() => {
+                                  setStatusReason('');
+                                  setDetailSessionId(s.id);
+                                }}
+                                className={`w-full truncate rounded-md border px-1.5 py-1 text-left text-[11px] font-medium transition-opacity hover:opacity-85 cursor-pointer ${
+                                  display.isTimeCompletedNotEnded
+                                    ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                                    : STATUS_PILL_CLASSES[s.status]
+                                }`}
+                              >
+                                {formatTime12Hour(s.startTime)} {(s.traineeName || 'Trainee').split(' ')[0]}
+                                {display.isTimeCompletedNotEnded ? ' • Not Ended' : ''}
+                              </button>
+                            );
+                          })}
                         </div>
                       </div>
                     );
@@ -716,22 +731,30 @@ export function SchedulePage() {
                       {daySessions.length === 0 ? (
                         <p className="py-4 text-center text-[11px] text-zinc-500">No sessions</p>
                       ) : (
-                        daySessions.map((s) => (
-                          <button
-                            key={s.id}
-                            type="button"
-                            onClick={() => {
+                        daySessions.map((s) => {
+                          const display = getScheduleDisplayBadge(s, s.status, nowMs);
+                          return (
+                            <button
+                              key={s.id}
+                              type="button"
+                              onClick={() => {
                                 setStatusReason('');
                                 setDetailSessionId(s.id);
                               }}
-                            className={`w-full rounded-lg border p-2 text-left text-xs cursor-pointer ${STATUS_PILL_CLASSES[s.status]}`}
-                          >
-                            <p className="font-semibold truncate">{s.sessionTitle}</p>
-                            <p className="text-[11px] opacity-80">
-                              {formatTime12Hour(s.startTime)} • {s.traineeName}
-                            </p>
-                          </button>
-                        ))
+                              className={`w-full rounded-lg border p-2 text-left text-xs cursor-pointer ${
+                                display.isTimeCompletedNotEnded
+                                  ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                                  : STATUS_PILL_CLASSES[s.status]
+                              }`}
+                            >
+                              <p className="font-semibold truncate">{s.sessionTitle}</p>
+                              <p className="text-[11px] opacity-80">
+                                {formatTime12Hour(s.startTime)} • {s.traineeName}
+                                {display.isTimeCompletedNotEnded ? ' • Time completed, not ended' : ''}
+                              </p>
+                            </button>
+                          );
+                        })
                       )}
                     </Card>
                   );
@@ -775,8 +798,12 @@ export function SchedulePage() {
                             <p className="text-xs text-zinc-500">Plan: {s.workoutPlanName}</p>
                           </div>
                           <StatusBadge
-                            label={SESSION_STATUS_LABELS[s.status]}
-                            tone={getStatusTone(s.status)}
+                            label={getScheduleDisplayBadge(s, s.status, nowMs).label}
+                            tone={
+                              getScheduleDisplayBadge(s, s.status, nowMs).isTimeCompletedNotEnded
+                                ? 'warning'
+                                : getStatusTone(s.status)
+                            }
                           />
                         </div>
                       ))}
@@ -823,8 +850,12 @@ export function SchedulePage() {
                               {formatDate(s.date, 'MMM d')} • {formatTime12Hour(s.startTime)}
                             </span>
                             <StatusBadge
-                              label={SESSION_STATUS_LABELS[s.status]}
-                              tone={getStatusTone(s.status)}
+                              label={getScheduleDisplayBadge(s, s.status, nowMs).label}
+                              tone={
+                                getScheduleDisplayBadge(s, s.status, nowMs).isTimeCompletedNotEnded
+                                  ? 'warning'
+                                  : getStatusTone(s.status)
+                              }
                             />
                           </div>
                           <p className="mt-1 truncate text-xs font-semibold text-zinc-100">
@@ -870,13 +901,18 @@ export function SchedulePage() {
       >
         {detailSession && (
           <div className="space-y-4">
-            <div className="flex items-center justify-between">
-              <StatusBadge
-                label={SESSION_STATUS_LABELS[detailSession.status]}
-                tone={getStatusTone(detailSession.status)}
-              />
-              <span className="text-xs text-zinc-400">{formatDate(detailSession.date)}</span>
-            </div>
+            {(() => {
+              const display = getScheduleDisplayBadge(detailSession, detailSession.status, nowMs);
+              return (
+                <div className="flex items-center justify-between gap-2">
+                  <StatusBadge
+                    label={display.label}
+                    tone={display.isTimeCompletedNotEnded ? 'warning' : getStatusTone(detailSession.status)}
+                  />
+                  <span className="text-xs text-zinc-400">{formatDate(detailSession.date)}</span>
+                </div>
+              );
+            })()}
 
             <dl className="grid grid-cols-2 gap-3 rounded-xl border border-zinc-800 bg-zinc-950 p-4 text-xs">
               <div>
@@ -977,31 +1013,36 @@ export function SchedulePage() {
               </div>
             )}
 
-            {user?.role === 'trainer' && (
-              <div className="space-y-3 border-t border-zinc-800 pt-3">
-                <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-3 text-xs space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-medium text-zinc-300">Attendance status (View-only)</span>
-                    <StatusBadge
-                      label={SESSION_STATUS_LABELS[detailSession.status]}
-                      tone={getStatusTone(detailSession.status)}
-                    />
+            {user?.role === 'trainer' && (() => {
+              const display = getScheduleDisplayBadge(detailSession, detailSession.status, nowMs);
+              return (
+                <div className="space-y-3 border-t border-zinc-800 pt-3">
+                  <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-3 text-xs space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium text-zinc-300">Attendance status (View-only)</span>
+                      <StatusBadge
+                        label={display.label}
+                        tone={display.isTimeCompletedNotEnded ? 'warning' : getStatusTone(detailSession.status)}
+                      />
+                    </div>
+                    <p className="text-[11px] leading-relaxed text-zinc-500">
+                      {display.isTimeCompletedNotEnded
+                        ? `Scheduled time completed at ${formatTime12Hour(detailSession.endTime)}, but the trainee has not ended the workout yet.`
+                        : `Status updates automatically from trainee actions (Start Workout, Complete Workout, or Excuse Request) and turns Missed after the scheduled end time (${formatTime12Hour(detailSession.endTime)}).`}
+                    </p>
                   </div>
-                  <p className="text-[11px] leading-relaxed text-zinc-500">
-                    Status updates automatically from trainee actions (Start Workout, Complete Workout, or Excuse Request) and turns Missed after the scheduled end time ({formatTime12Hour(detailSession.endTime)}).
-                  </p>
+                  <div className="flex justify-end">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => openEditModal(detailSession)}
+                    >
+                      Edit Session Details
+                    </Button>
+                  </div>
                 </div>
-                <div className="flex justify-end">
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => openEditModal(detailSession)}
-                  >
-                    Edit Session Details
-                  </Button>
-                </div>
-              </div>
-            )}
+              );
+            })()}
 
             {user?.role === 'admin' && (() => {
               const transitionRules = getAllowedStatusTransitions(detailSession, nowMs);
@@ -1138,12 +1179,21 @@ export function SchedulePage() {
                 </label>
                 <input type="hidden" {...register('status')} />
                 <div className="flex h-10 items-center justify-between rounded-lg border border-zinc-800 bg-zinc-900 px-3 text-sm text-zinc-300">
-                  <StatusBadge
-                    label={
-                      SESSION_STATUS_LABELS[editingSession ? editingSession.status : 'scheduled']
-                    }
-                    tone={getStatusTone(editingSession ? editingSession.status : 'scheduled')}
-                  />
+                  {(() => {
+                    const display = editingSession
+                      ? getScheduleDisplayBadge(editingSession, editingSession.status, nowMs)
+                      : { label: SESSION_STATUS_LABELS.scheduled, isTimeCompletedNotEnded: false };
+                    return (
+                      <StatusBadge
+                        label={display.label}
+                        tone={
+                          display.isTimeCompletedNotEnded
+                            ? 'warning'
+                            : getStatusTone(editingSession ? editingSession.status : 'scheduled')
+                        }
+                      />
+                    );
+                  })()}
                   <span className="text-[11px] text-zinc-500">Auto-tracked</span>
                 </div>
               </div>

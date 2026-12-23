@@ -650,6 +650,36 @@ export function validateTraineeExcuseRequest(
   return { valid: true };
 }
 
+export const TIME_COMPLETED_NOT_ENDED_LABEL = 'Time Completed — Session Not Ended';
+
+export function isSessionTimeElapsedNotEnded(
+  schedule: Pick<WorkoutSchedule, 'date' | 'startTime' | 'endTime' | 'startAtMs' | 'endAtMs'>,
+  effectiveStatus: SessionStatus,
+  nowMs = Date.now()
+): boolean {
+  if (effectiveStatus !== 'in_progress') return false;
+  const { endAtMs } = getScheduleTimestampBounds(schedule as WorkoutSchedule);
+  return endAtMs > 0 && nowMs > endAtMs;
+}
+
+export function getScheduleDisplayBadge(
+  schedule: Pick<WorkoutSchedule, 'date' | 'startTime' | 'endTime' | 'startAtMs' | 'endAtMs'>,
+  effectiveStatus: SessionStatus,
+  nowMs = Date.now()
+): { label: string; isTimeCompletedNotEnded: boolean } {
+  if (isSessionTimeElapsedNotEnded(schedule, effectiveStatus, nowMs)) {
+    return { label: TIME_COMPLETED_NOT_ENDED_LABEL, isTimeCompletedNotEnded: true };
+  }
+  const labels: Record<SessionStatus, string> = {
+    scheduled: 'Scheduled',
+    in_progress: 'In Progress',
+    completed: 'Completed',
+    missed: 'Missed',
+    excused: 'Excused',
+  };
+  return { label: labels[effectiveStatus], isTimeCompletedNotEnded: false };
+}
+
 export function getSessionCountdown(
   schedule: WorkoutSchedule,
   logs: WorkoutLog[] = [],
@@ -703,20 +733,20 @@ export function getSessionCountdown(
   }
 
   if (schedule.status === 'in_progress') {
+    const timeElapsed = Boolean(resolved.endAtMs > 0 && nowMs > resolved.endAtMs);
     return {
       scheduleId: schedule.id,
       sessionTitle: schedule.sessionTitle,
       date: schedule.date,
       timeRange12h,
       phase: 'in_progress',
-      statusLabel: 'In Progress',
+      statusLabel: timeElapsed ? TIME_COMPLETED_NOT_ENDED_LABEL : 'In Progress',
       secondsToStart: 0,
       secondsToWindowOpen: 0,
       secondsToEnd,
-      summary:
-        secondsToEnd && secondsToEnd > 0
-          ? `Session active · ${formatCountdownDuration(secondsToEnd)} left until ${endLabel}.`
-          : `Session active past ${endLabel} — click Complete Workout when finished.`,
+      summary: timeElapsed
+        ? `Scheduled time completed at ${endLabel}, but session has not ended yet — click Complete Workout when finished.`
+        : `Session active · ${formatCountdownDuration(secondsToEnd ?? 0)} left until ${endLabel}.`,
     };
   }
 

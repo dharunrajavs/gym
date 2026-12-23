@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { lazy, Suspense } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { DashboardLayout } from './components/layout/DashboardLayout';
@@ -83,6 +84,22 @@ function RootRedirect() {
   return <Navigate to={getDashboardHome()} replace />;
 }
 
+function RoleRedirectOrRender({
+  redirects,
+  allowedRoles,
+  children,
+}: {
+  redirects: Partial<Record<'admin' | 'trainer' | 'trainee' | 'nutrition_professional', string>>;
+  allowedRoles: Array<'admin' | 'trainer' | 'trainee' | 'nutrition_professional'>;
+  children: ReactNode;
+}) {
+  const { user, isAuthenticated } = useAuth();
+  if (isAuthenticated && user && redirects[user.role]) {
+    return <Navigate to={redirects[user.role]!} replace />;
+  }
+  return <ProtectedRoute allowedRoles={allowedRoles}>{children}</ProtectedRoute>;
+}
+
 export function App() {
   return (
     <AuthProvider>
@@ -92,6 +109,7 @@ export function App() {
           <Routes>
             <Route path="/login" element={<LoginPage />} />
             <Route path="/" element={<RootRedirect />} />
+            <Route path="/dashboard" element={<RootRedirect />} />
 
             <Route
               element={
@@ -148,9 +166,82 @@ export function App() {
                   </ProtectedRoute>
                 }
               />
-              <Route path="/workout-plans" element={<WorkoutPlansPage />} />
-              <Route path="/nutrition-plans" element={<NutritionPlansPage />} />
-              <Route path="/meal-logs" element={<MealLogsPage />} />
+              <Route
+                path="/trainer/trainees"
+                element={
+                  <ProtectedRoute allowedRoles={['trainer']}>
+                    <TraineesPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/trainer/workout-plans"
+                element={
+                  <ProtectedRoute allowedRoles={['trainer']}>
+                    <WorkoutPlansPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/trainer/nutrition-plans"
+                element={
+                  <ProtectedRoute allowedRoles={['trainer']}>
+                    <NutritionPlansPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/trainee/workouts"
+                element={
+                  <ProtectedRoute allowedRoles={['trainee']}>
+                    <WorkoutPlansPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/trainee/nutrition"
+                element={
+                  <ProtectedRoute allowedRoles={['trainee']}>
+                    <NutritionPlansPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/workout-plans"
+                element={
+                  <RoleRedirectOrRender
+                    redirects={{ trainee: '/trainee/workouts' }}
+                    allowedRoles={['trainer']}
+                  >
+                    <WorkoutPlansPage />
+                  </RoleRedirectOrRender>
+                }
+              />
+              <Route
+                path="/nutrition-plans"
+                element={
+                  <RoleRedirectOrRender
+                    redirects={{ trainee: '/trainee/nutrition' }}
+                    allowedRoles={['trainer', 'nutrition_professional']}
+                  >
+                    <NutritionPlansPage />
+                  </RoleRedirectOrRender>
+                }
+              />
+              <Route
+                path="/meal-logs"
+                element={
+                  <RoleRedirectOrRender
+                    redirects={{
+                      trainer: '/trainer/nutrition-plans?tab=logs',
+                      trainee: '/trainee/nutrition?tab=logs',
+                    }}
+                    allowedRoles={['nutrition_professional']}
+                  >
+                    <MealLogsPage />
+                  </RoleRedirectOrRender>
+                }
+              />
               <Route
                 path="/audit-logs"
                 element={
@@ -163,17 +254,76 @@ export function App() {
                 path="/ai-insights"
                 element={
                   <ProtectedRoute
-                    allowedRoles={['admin', 'trainer', 'nutrition_professional', 'trainee']}
+                    allowedRoles={['trainer', 'nutrition_professional', 'trainee']}
                   >
                     <AiInsightsPage />
                   </ProtectedRoute>
                 }
               />
-              <Route path="/schedule" element={<SchedulePage />} />
-              <Route path="/workout-logs" element={<WorkoutLogsPage />} />
-              <Route path="/measurements" element={<MeasurementsPage />} />
-              <Route path="/progress" element={<ProgressReportsPage />} />
-              <Route path="/feedback" element={<FeedbackPage />} />
+              <Route
+                path="/schedule"
+                element={
+                  <ProtectedRoute allowedRoles={['admin', 'trainer', 'trainee']}>
+                    <SchedulePage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/workout-logs"
+                element={
+                  <RoleRedirectOrRender
+                    redirects={{
+                      trainer: '/trainer/workout-plans?tab=logs',
+                      trainee: '/trainee/workouts?tab=logs',
+                    }}
+                    allowedRoles={[]}
+                  >
+                    <WorkoutLogsPage />
+                  </RoleRedirectOrRender>
+                }
+              />
+              <Route
+                path="/measurements"
+                element={
+                  <RoleRedirectOrRender
+                    redirects={{
+                      trainer: '/trainer/trainees',
+                      trainee: '/trainee/dashboard#measurements',
+                    }}
+                    allowedRoles={['nutrition_professional']}
+                  >
+                    <MeasurementsPage />
+                  </RoleRedirectOrRender>
+                }
+              />
+              <Route
+                path="/progress"
+                element={
+                  <RoleRedirectOrRender
+                    redirects={{
+                      trainer: '/trainer/trainees',
+                      trainee: '/trainee/dashboard#progress',
+                    }}
+                    allowedRoles={['nutrition_professional']}
+                  >
+                    <ProgressReportsPage />
+                  </RoleRedirectOrRender>
+                }
+              />
+              <Route
+                path="/feedback"
+                element={
+                  <RoleRedirectOrRender
+                    redirects={{
+                      trainer: '/trainer/dashboard',
+                      trainee: '/trainee/dashboard#feedback',
+                    }}
+                    allowedRoles={['admin']}
+                  >
+                    <FeedbackPage />
+                  </RoleRedirectOrRender>
+                }
+              />
               <Route path="/profile" element={<ProfilePage />} />
               <Route path="/settings" element={<SettingsPage />} />
             </Route>

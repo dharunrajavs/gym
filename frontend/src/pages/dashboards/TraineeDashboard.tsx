@@ -1,14 +1,18 @@
 import {
   Apple,
   CalendarDays,
+  Check,
   CheckCircle2,
   Dumbbell,
+  Edit2,
   MessageSquareText,
+  Plus,
   Scale,
   Target,
+  X,
 } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link, useLocation } from 'react-router-dom';
 import {
   CartesianGrid,
   Line,
@@ -21,15 +25,17 @@ import {
 import { RoleAiAssistantPanel } from '../../components/ai/RoleAiAssistantPanel';
 import {
   Button,
-  Card,
+  DatePicker,
   EmptyState,
   ErrorState,
+  Input,
   LoadingSkeleton,
+  Modal,
   PageHeader,
   ProgressBar,
   SampleDataBanner,
-  StatCard,
   StatusBadge,
+  Textarea,
   TraineeWorkoutActionButton,
   getStatusTone,
   notify,
@@ -54,6 +60,7 @@ import type {
   WorkoutSchedule,
 } from '../../types';
 import {
+  calculateBmi,
   FITNESS_GOAL_LABELS,
   formatDate,
   formatDateTime,
@@ -61,23 +68,32 @@ import {
   getTodayIso,
   MEAL_CATEGORY_LABELS,
   REVIEW_STATUS_LABELS,
-  SESSION_STATUS_LABELS,
 } from '../../utils/formatters';
-import { resolveEffectiveScheduleStatus } from '../../utils/scheduleStatus';
+import {
+  getScheduleDisplayBadge,
+  resolveEffectiveScheduleStatus,
+} from '../../utils/scheduleStatus';
+
+const GLASS_PANEL =
+  'rounded-2xl border border-white/10 bg-gradient-to-br from-zinc-900/80 via-zinc-950/80 to-black/85 backdrop-blur-md shadow-[0_0_28px_-14px_rgba(239,68,68,0.25)]';
+
+const STATUS_PRIORITY: Record<WorkoutSchedule['status'], number> = {
+  in_progress: 0,
+  scheduled: 1,
+  completed: 2,
+  excused: 3,
+  missed: 4,
+};
 
 export function TraineeDashboard() {
   const todayIso = getTodayIso();
+  const location = useLocation();
   const { user } = useAuth();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [isSample, setIsSample] = useState(true);
   const [activeActionId, setActiveActionId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
-
-  useEffect(() => {
-    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
-    return () => window.clearInterval(timer);
-  }, []);
 
   const [trainee, setTrainee] = useState<Trainee | null>(null);
   const [schedules, setSchedules] = useState<WorkoutSchedule[]>([]);
@@ -87,7 +103,39 @@ export function TraineeDashboard() {
   const [nutritionPlan, setNutritionPlan] = useState<NutritionPlan | null>(null);
   const [workoutPlan, setWorkoutPlan] = useState<WorkoutPlan | null>(null);
 
+  // Inline Target Weight editor
+  const [editingTarget, setEditingTarget] = useState(false);
+  const [targetInput, setTargetInput] = useState('');
+  const [savingTarget, setSavingTarget] = useState(false);
+
+  // Quick Log Measurement modal (replaces removed /measurements route for trainees)
+  const [measModalOpen, setMeasModalOpen] = useState(false);
+  const [measDate, setMeasDate] = useState(todayIso);
+  const [measWeight, setMeasWeight] = useState('');
+  const [measHeight, setMeasHeight] = useState('');
+  const [measWaist, setMeasWaist] = useState('');
+  const [measChest, setMeasChest] = useState('');
+  const [measHip, setMeasHip] = useState('');
+  const [measBodyFat, setMeasBodyFat] = useState('');
+  const [measNotes, setMeasNotes] = useState('');
+  const [savingMeas, setSavingMeas] = useState(false);
+
   const targetId = user?.role === 'trainee' ? user.id : 'trainee-1';
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  // Scroll cleanly to #measurements / #progress / #feedback after load
+  useEffect(() => {
+    if (loading || !location.hash) return;
+    const id = location.hash.replace(/^#/, '');
+    const el = document.getElementById(id);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, [loading, location.hash]);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -109,11 +157,11 @@ export function TraineeDashboard() {
       setLogs(lRes.data.filter((l) => l.traineeId === profile.id));
       setMeasurements(mRes.data);
       setFeedback(fbRes.data.filter((f) => f.traineeId === profile.id));
-      const matchedNutrition =
+      setNutritionPlan(
         nRes.data.find((np) => np.id === profile.currentNutritionPlanId) ??
-        nRes.data.find((np) => np.assignedTraineeIds.includes(profile.id)) ??
-        null;
-      setNutritionPlan(matchedNutrition);
+          nRes.data.find((np) => np.assignedTraineeIds.includes(profile.id)) ??
+          null
+      );
       setWorkoutPlan(
         wpRes.data.find((wp) => wp.id === profile.currentWorkoutPlanId) ??
           wpRes.data.find((wp) => wp.assignedTraineeIds.includes(profile.id)) ??
@@ -146,11 +194,11 @@ export function TraineeDashboard() {
         setLogs(lRes.data.filter((l) => l.traineeId === profile.id));
         setMeasurements(mRes.data);
         setFeedback(fbRes.data.filter((f) => f.traineeId === profile.id));
-        const matchedNutrition =
+        setNutritionPlan(
           nRes.data.find((np) => np.id === profile.currentNutritionPlanId) ??
-          nRes.data.find((np) => np.assignedTraineeIds.includes(profile.id)) ??
-          null;
-        setNutritionPlan(matchedNutrition);
+            nRes.data.find((np) => np.assignedTraineeIds.includes(profile.id)) ??
+            null
+        );
         setWorkoutPlan(
           wpRes.data.find((wp) => wp.id === profile.currentWorkoutPlanId) ??
             wpRes.data.find((wp) => wp.assignedTraineeIds.includes(profile.id)) ??
@@ -174,41 +222,117 @@ export function TraineeDashboard() {
   useEffect(() => {
     if (!targetId) return;
     return scheduleService.subscribe((next) => {
-      setSchedules(next.filter((s) => s.traineeId === targetId));
+      const scoped = next.filter((s) => s.traineeId === targetId);
+      setSchedules(Array.from(new Map(scoped.map((s) => [s.id, s])).values()));
     });
   }, [targetId]);
 
-  if (loading) {
-    return (
-      <div className="space-y-6">
-        <LoadingSkeleton variant="cards" />
-        <LoadingSkeleton variant="detail" />
-      </div>
-    );
-  }
+  const effectiveSchedules = useMemo(
+    () =>
+      schedules.map((s) => {
+        const resolved = resolveEffectiveScheduleStatus(s, logs, nowMs, schedules);
+        const display = getScheduleDisplayBadge(s, resolved.status, nowMs);
+        return {
+          ...s,
+          status: resolved.status,
+          matchingLog: resolved.matchingLog,
+          displayLabel: display.label,
+          isTimeCompletedNotEnded: display.isTimeCompletedNotEnded,
+        };
+      }),
+    [schedules, logs, nowMs]
+  );
 
-  if (error || !trainee) {
-    return (
-      <ErrorState
-        message={error ?? 'Trainee profile unavailable.'}
-        onRetry={() => void loadData()}
-      />
-    );
-  }
+  // Synced completion % across BOTH workoutLogs AND finished/missed scheduled sessions (excludes excused).
+  const completionStats = useMemo(() => {
+    const unmatchedCompleted = effectiveSchedules.filter(
+      (s) => !s.matchingLog && s.status === 'completed'
+    ).length;
+    const unmatchedMissed = effectiveSchedules.filter(
+      (s) => !s.matchingLog && s.status === 'missed'
+    ).length;
+    const completed = logs.filter((l) => l.status === 'completed').length + unmatchedCompleted;
+    const missed = logs.filter((l) => l.status === 'missed').length + unmatchedMissed;
+    const total = completed + missed;
+    const pct = total > 0 ? Math.round((completed / total) * 100) : null;
+    return { completed, missed, total, pct };
+  }, [effectiveSchedules, logs]);
 
-  const effectiveSchedules = schedules.map((s) => ({
-    ...s,
-    status: resolveEffectiveScheduleStatus(s, logs, nowMs, schedules).status,
-  }));
+  const openMeasurementModal = () => {
+    const latest = measurements[0];
+    setMeasDate(todayIso);
+    setMeasWeight(String(trainee?.currentWeightKg ?? latest?.weightKg ?? ''));
+    setMeasHeight(String(trainee?.heightCm ?? latest?.heightCm ?? ''));
+    setMeasWaist(latest?.waistCm ? String(latest.waistCm) : '');
+    setMeasChest(latest?.chestCm ? String(latest.chestCm) : '');
+    setMeasHip(latest?.hipCm ? String(latest.hipCm) : '');
+    setMeasBodyFat(latest?.bodyFatPct ? String(latest.bodyFatPct) : '');
+    setMeasNotes('');
+    setMeasModalOpen(true);
+  };
 
-  const unmatchedMissedCount = effectiveSchedules.filter(
-    (s) =>
-      s.status === 'missed' &&
-      !resolveEffectiveScheduleStatus(s, logs, nowMs, schedules).matchingLog
-  ).length;
-  const completedLogs = logs.filter((l) => l.status === 'completed').length;
-  const totalLogs = logs.length + unmatchedMissedCount;
-  const completionPct = totalLogs > 0 ? Math.round((completedLogs / totalLogs) * 100) : 0;
+  const handleSaveMeasurement = async () => {
+    if (!trainee) return;
+    const weightKg = Number(measWeight);
+    const heightCm = Number(measHeight);
+    if (!Number.isFinite(weightKg) || weightKg < 25 || weightKg > 300) {
+      notify.error('Enter a valid weight between 25 and 300 kg.');
+      return;
+    }
+    if (!Number.isFinite(heightCm) || heightCm < 100 || heightCm > 250) {
+      notify.error('Enter a valid height between 100 and 250 cm.');
+      return;
+    }
+    setSavingMeas(true);
+    try {
+      const res = await measurementService.create({
+        traineeId: trainee.id,
+        traineeName: trainee.name,
+        recordedById: user?.id ?? trainee.id,
+        recordedByName: user?.name ?? trainee.name,
+        measurementDate: measDate,
+        heightCm,
+        weightKg,
+        waistCm: Number(measWaist) || 0,
+        chestCm: Number(measChest) || 0,
+        hipCm: Number(measHip) || 0,
+        ...(measBodyFat ? { bodyFatPct: Number(measBodyFat) } : {}),
+        ...(measNotes.trim() ? { notes: measNotes.trim() } : {}),
+      });
+      setMeasurements((prev) =>
+        [res.data, ...prev].sort((a, b) => b.measurementDate.localeCompare(a.measurementDate))
+      );
+      setTrainee((prev) => (prev ? { ...prev, currentWeightKg: weightKg, heightCm } : prev));
+      notify.success('Measurement logged', `${weightKg} kg • BMI ${calculateBmi(weightKg, heightCm)}`);
+      setMeasModalOpen(false);
+    } catch (err) {
+      notify.error(err instanceof Error ? err.message : 'Unable to save measurement.');
+    } finally {
+      setSavingMeas(false);
+    }
+  };
+
+  const handleSaveTargetWeight = async () => {
+    if (!trainee) return;
+    const parsed = Number(targetInput);
+    if (!Number.isFinite(parsed) || parsed < 30 || parsed > 300) {
+      notify.error('Enter a valid target weight between 30 and 300 kg.');
+      return;
+    }
+    setSavingTarget(true);
+    try {
+      const res = await traineeService.update(trainee.id, { targetWeightKg: parsed });
+      setTrainee((prev) =>
+        prev ? { ...prev, targetWeightKg: res.data.targetWeightKg ?? parsed } : prev
+      );
+      setEditingTarget(false);
+      notify.success('Target weight updated', `Target set to ${parsed} kg.`);
+    } catch (err) {
+      notify.error(err instanceof Error ? err.message : 'Unable to update target weight.');
+    } finally {
+      setSavingTarget(false);
+    }
+  };
 
   const handleStartWorkout = async (schedule: WorkoutSchedule) => {
     setActiveActionId(schedule.id);
@@ -250,13 +374,23 @@ export function TraineeDashboard() {
     }
   };
 
-  const STATUS_PRIORITY: Record<WorkoutSchedule['status'], number> = {
-    in_progress: 0,
-    scheduled: 1,
-    completed: 2,
-    excused: 3,
-    missed: 4,
-  };
+  if (loading) {
+    return (
+      <div className="space-y-6">
+        <LoadingSkeleton variant="cards" />
+        <LoadingSkeleton variant="detail" />
+      </div>
+    );
+  }
+
+  if (error || !trainee) {
+    return (
+      <ErrorState
+        message={error ?? 'Trainee profile unavailable.'}
+        onRetry={() => void loadData()}
+      />
+    );
+  }
 
   const todaysEffective = effectiveSchedules
     .filter((s) => s.date === todayIso)
@@ -300,13 +434,16 @@ export function TraineeDashboard() {
         title={`Welcome back, ${trainee.name}`}
         subtitle={`Assigned Coach: ${trainee.assignedTrainerName} • Goal: ${FITNESS_GOAL_LABELS[trainee.fitnessGoal]}`}
         actions={
-          <div className="flex items-center gap-2">
-            <Link to="/measurements">
-              <Button variant="outline" size="sm">
-                Log Measurement
-              </Button>
-            </Link>
-            <Link to="/workout-logs">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              leftIcon={<Plus className="h-4 w-4" />}
+              onClick={openMeasurementModal}
+            >
+              Log Measurement
+            </Button>
+            <Link to="/trainee/workouts?tab=logs">
               <Button size="sm" leftIcon={<Dumbbell className="h-4 w-4" />}>
                 Log Workout
               </Button>
@@ -317,43 +454,154 @@ export function TraineeDashboard() {
 
       {isSample && <SampleDataBanner />}
 
-      {/* Summary Cards */}
+      {/* Summary KPI Row (Glassmorphism) */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <StatCard
-          title="Personal Fitness Goal"
-          value={FITNESS_GOAL_LABELS[trainee.fitnessGoal]}
-          subtitle={trainee.goalSummary || 'Active coaching goal'}
-          icon={<Target className="h-5 w-5" />}
-          tone="indigo"
-        />
-        <StatCard
-          title="Current Weight"
-          value={`${trainee.currentWeightKg} kg`}
-          subtitle={`Initial: ${trainee.initialWeightKg} kg`}
-          icon={<Scale className="h-5 w-5" />}
-          tone="slate"
-        />
-        <StatCard
-          title="Target Weight"
-          value={trainee.targetWeightKg ? `${trainee.targetWeightKg} kg` : 'Not set'}
-          subtitle={
-            trainee.targetWeightKg
-              ? `${Math.abs(trainee.currentWeightKg - trainee.targetWeightKg).toFixed(1)} kg to target`
-              : 'Focus on performance'
-          }
-          icon={<CheckCircle2 className="h-5 w-5" />}
-          tone="success"
-        />
-        <StatCard
-          title="Workout Completion"
-          value={`${completionPct}%`}
-          subtitle={`${completedLogs} of ${totalLogs} logged sessions`}
-          icon={<Dumbbell className="h-5 w-5" />}
-          tone="indigo"
-        />
+        <div className={`${GLASS_PANEL} p-5`}>
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-xs font-medium uppercase tracking-wider text-zinc-400">
+                Personal Fitness Goal
+              </p>
+              <p className="mt-2 truncate text-xl font-bold text-zinc-50">
+                {FITNESS_GOAL_LABELS[trainee.fitnessGoal]}
+              </p>
+              <p className="mt-1 truncate text-xs text-zinc-400">
+                {trainee.goalSummary || 'Active coaching goal'}
+              </p>
+            </div>
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-red-500/30 bg-red-500/10 text-red-400">
+              <Target className="h-5 w-5" />
+            </div>
+          </div>
+        </div>
+
+        <div className={`${GLASS_PANEL} p-5`}>
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <p className="text-xs font-medium uppercase tracking-wider text-zinc-400">
+                Current Weight
+              </p>
+              <p className="mt-2 text-3xl font-bold text-zinc-50 tabular-nums">
+                {trainee.currentWeightKg} kg
+              </p>
+              <p className="mt-1 text-xs text-zinc-400 tabular-nums">
+                Initial: {trainee.initialWeightKg} kg
+              </p>
+            </div>
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-zinc-700 bg-zinc-800/70 text-zinc-300">
+              <Scale className="h-5 w-5" />
+            </div>
+          </div>
+        </div>
+
+        {/* Target Weight with Inline Quick-Set */}
+        <div className={`${GLASS_PANEL} p-5`}>
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              <p className="text-xs font-medium uppercase tracking-wider text-zinc-400">
+                Target Weight
+              </p>
+              {editingTarget ? (
+                <div className="mt-2 flex items-center gap-1.5">
+                  <input
+                    type="number"
+                    min={30}
+                    max={300}
+                    step="0.1"
+                    autoFocus
+                    aria-label="Target weight in kg"
+                    value={targetInput}
+                    onChange={(e) => setTargetInput(e.target.value)}
+                    placeholder="kg"
+                    className="h-8 w-24 rounded-lg border border-emerald-500/40 bg-zinc-950 px-2.5 text-sm text-zinc-100 focus:border-emerald-400 focus:outline-none tabular-nums"
+                  />
+                  <button
+                    type="button"
+                    disabled={savingTarget}
+                    onClick={() => void handleSaveTargetWeight()}
+                    aria-label="Save target weight"
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-600 text-white hover:bg-emerald-500 disabled:opacity-50 cursor-pointer"
+                  >
+                    <Check className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditingTarget(false)}
+                    aria-label="Cancel target weight edit"
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-700 text-zinc-400 hover:bg-zinc-800 cursor-pointer"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              ) : (
+                <>
+                  {trainee.targetWeightKg ? (
+                    <div className="mt-2 flex items-center gap-2">
+                      <p className="text-3xl font-bold text-zinc-50 tabular-nums">
+                        {trainee.targetWeightKg} kg
+                      </p>
+                      <button
+                        type="button"
+                        aria-label="Edit target weight"
+                        onClick={() => {
+                          setTargetInput(String(trainee.targetWeightKg ?? ''));
+                          setEditingTarget(true);
+                        }}
+                        className="rounded-md p-1 text-zinc-500 hover:bg-zinc-800 hover:text-emerald-400 cursor-pointer"
+                      >
+                        <Edit2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTargetInput(String(trainee.currentWeightKg));
+                        setEditingTarget(true);
+                      }}
+                      className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20 cursor-pointer"
+                    >
+                      <Plus className="h-3.5 w-3.5" /> Set Target Weight
+                    </button>
+                  )}
+                  <p className="mt-1 text-xs text-zinc-400 tabular-nums">
+                    {trainee.targetWeightKg
+                      ? `${Math.abs(trainee.currentWeightKg - trainee.targetWeightKg).toFixed(1)} kg to target`
+                      : 'Click above to set goal'}
+                  </p>
+                </>
+              )}
+            </div>
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-400">
+              <CheckCircle2 className="h-5 w-5" />
+            </div>
+          </div>
+        </div>
+
+        {/* Synced Workout Completion % */}
+        <div className={`${GLASS_PANEL} p-5`}>
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <p className="text-xs font-medium uppercase tracking-wider text-zinc-400">
+                Workout Completion
+              </p>
+              <p className="mt-2 text-3xl font-bold text-zinc-50 tabular-nums">
+                {completionStats.pct !== null ? `${completionStats.pct}%` : '—'}
+              </p>
+              <p className="mt-1 text-xs text-zinc-400 tabular-nums">
+                {completionStats.total > 0
+                  ? `${completionStats.completed} of ${completionStats.total} completed / missed`
+                  : 'No completed or missed yet'}
+              </p>
+            </div>
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-teal-500/30 bg-teal-500/10 text-teal-400">
+              <Dumbbell className="h-5 w-5" />
+            </div>
+          </div>
+        </div>
       </div>
 
-      {/* Today's Workout + Upcoming Schedule */}
+      {/* Trainee Session Coach (AI Brief + Live Local Countdown) */}
       <RoleAiAssistantPanel
         role="trainee"
         actorUid={user?.id ?? trainee.id}
@@ -365,12 +613,14 @@ export function TraineeDashboard() {
         workoutPlan={workoutPlan}
       />
 
+      {/* Today's Workout + Personal Progress Chart */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <Card
-          className="lg:col-span-5"
-          title="Today's Workout"
-          description={formatDate(todayIso, 'EEEE, MMM d, yyyy')}
-        >
+        <section className={`${GLASS_PANEL} lg:col-span-5 p-5`}>
+          <div className="mb-4 border-b border-white/10 pb-3">
+            <h3 className="text-sm font-semibold text-zinc-100">Today&apos;s Workout</h3>
+            <p className="text-xs text-zinc-400">{formatDate(todayIso, 'EEEE, MMM d, yyyy')}</p>
+          </div>
+
           {todaysWorkout ? (
             <div className="space-y-4">
               <div className="flex items-start justify-between gap-2">
@@ -383,12 +633,16 @@ export function TraineeDashboard() {
                   </p>
                 </div>
                 <StatusBadge
-                  label={SESSION_STATUS_LABELS[todaysWorkout.status]}
-                  tone={getStatusTone(todaysWorkout.status)}
+                  label={todaysWorkout.displayLabel}
+                  tone={
+                    todaysWorkout.isTimeCompletedNotEnded
+                      ? 'warning'
+                      : getStatusTone(todaysWorkout.status)
+                  }
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3 rounded-xl border border-zinc-800 bg-zinc-950 p-3 text-xs">
+              <div className="grid grid-cols-2 gap-3 rounded-xl border border-white/5 bg-white/[0.03] p-3 text-xs">
                 <div>
                   <span className="text-zinc-500">Time Slot</span>
                   <p className="font-medium text-zinc-100 tabular-nums">
@@ -412,7 +666,7 @@ export function TraineeDashboard() {
               {(todaysWorkout.startedAt ||
                 todaysWorkout.completedAt ||
                 todaysWorkout.excusedAt) && (
-                <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2 text-[11px] text-zinc-400 space-y-0.5 tabular-nums">
+                <div className="rounded-lg border border-white/5 bg-white/[0.03] px-3 py-2 text-[11px] text-zinc-400 space-y-0.5 tabular-nums">
                   {todaysWorkout.startedAt && (
                     <p>
                       <strong className="text-zinc-300">Started:</strong>{' '}
@@ -421,13 +675,13 @@ export function TraineeDashboard() {
                   )}
                   {todaysWorkout.completedAt && (
                     <p>
-                      <strong className="text-zinc-300">Completed:</strong>{' '}
+                      <strong className="text-emerald-400">Completed:</strong>{' '}
                       {formatDateTime(todaysWorkout.completedAt)}
                     </p>
                   )}
                   {todaysWorkout.excusedAt && (
                     <p>
-                      <strong className="text-zinc-300">Excused:</strong>{' '}
+                      <strong className="text-amber-400">Excused:</strong>{' '}
                       {formatDateTime(todaysWorkout.excusedAt)}
                       {todaysWorkout.statusTransitionReason
                         ? ` — ${todaysWorkout.statusTransitionReason}`
@@ -450,9 +704,9 @@ export function TraineeDashboard() {
                     onExcuse={handleSubmitExcuse}
                   />
                 )}
-                <Link to="/workout-logs" className="flex-1 min-w-[160px]">
+                <Link to="/trainee/workouts?tab=logs" className="flex-1 min-w-[140px]">
                   <Button variant="outline" size="sm" className="w-full">
-                    View / Update Workout Log
+                    View Workout Logs
                   </Button>
                 </Link>
               </div>
@@ -464,22 +718,32 @@ export function TraineeDashboard() {
               icon={<CalendarDays className="h-6 w-6" />}
             />
           )}
-        </Card>
+        </section>
 
-        <Card
-          className="lg:col-span-7"
-          title="Personal Progress Chart (Sample)"
-          description="Chronological body weight trend from recorded measurements"
-          action={
-            <Link to="/progress" className="text-xs font-medium text-red-400 hover:text-red-300">
-              Full analytics →
-            </Link>
-          }
-        >
+        <section id="progress" className={`${GLASS_PANEL} lg:col-span-7 p-5 scroll-mt-20`}>
+          <div className="mb-4 flex items-center justify-between gap-2 border-b border-white/10 pb-3">
+            <div>
+              <h3 className="text-sm font-semibold text-zinc-100">
+                Personal Progress Chart
+              </h3>
+              <p className="text-xs text-zinc-400">
+                Chronological body weight trend from recorded measurements
+              </p>
+            </div>
+            <Button size="sm" variant="outline" onClick={openMeasurementModal}>
+              Log Measurement
+            </Button>
+          </div>
+
           {chartData.length < 2 ? (
             <EmptyState
               title="Not enough measurements yet"
-              description="Record at least two body measurements to visualize your weight trend."
+              description="Log at least two body measurements to chart your weight progression."
+              action={
+                <Button size="sm" leftIcon={<Plus className="h-4 w-4" />} onClick={openMeasurementModal}>
+                  Log Measurement
+                </Button>
+              }
             />
           ) : (
             <div className="h-64 w-full">
@@ -493,9 +757,9 @@ export function TraineeDashboard() {
                   />
                   <Tooltip
                     contentStyle={{
-                      backgroundColor: '#18181b',
+                      backgroundColor: '#09090b',
                       borderRadius: '0.75rem',
-                      borderColor: '#27272a',
+                      borderColor: 'rgba(255,255,255,0.12)',
                       color: '#fafafa',
                       fontSize: '12px',
                     }}
@@ -512,19 +776,18 @@ export function TraineeDashboard() {
               </ResponsiveContainer>
             </div>
           )}
-        </Card>
+        </section>
       </div>
 
-      {/* Upcoming Schedule, Recent Measurements, Trainer Feedback & Nutrition */}
+      {/* Upcoming Schedule, Recent Measurements & Feedback/Nutrition */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-        <Card
-          title="Upcoming Workout Schedule"
-          action={
+        <section className={`${GLASS_PANEL} p-5`}>
+          <div className="mb-3 flex items-center justify-between border-b border-white/10 pb-2.5">
+            <h3 className="text-sm font-semibold text-zinc-100">Upcoming Workout Schedule</h3>
             <Link to="/schedule" className="text-xs font-medium text-red-400 hover:underline">
               Calendar
             </Link>
-          }
-        >
+          </div>
           {upcomingSchedule.length === 0 ? (
             <EmptyState title="No upcoming sessions" description="Check back with your trainer." />
           ) : (
@@ -534,7 +797,7 @@ export function TraineeDashboard() {
                 return (
                   <div
                     key={item.id}
-                    className="space-y-2 rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2.5"
+                    className="space-y-2 rounded-xl border border-white/5 bg-white/[0.03] px-3 py-2.5"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div className="min-w-0">
@@ -546,8 +809,12 @@ export function TraineeDashboard() {
                         </p>
                       </div>
                       <StatusBadge
-                        label={SESSION_STATUS_LABELS[item.status]}
-                        tone={getStatusTone(item.status)}
+                        label={item.displayLabel}
+                        tone={
+                          item.isTimeCompletedNotEnded
+                            ? 'warning'
+                            : getStatusTone(item.status)
+                        }
                       />
                     </div>
                     {user?.role === 'trainee' && (
@@ -569,24 +836,35 @@ export function TraineeDashboard() {
               })}
             </div>
           )}
-        </Card>
+        </section>
 
-        <Card
-          title="Recent Measurements"
-          action={
-            <Link to="/measurements" className="text-xs font-medium text-red-400 hover:underline">
-              History
-            </Link>
-          }
-        >
+        <section id="measurements" className={`${GLASS_PANEL} p-5 scroll-mt-20`}>
+          <div className="mb-3 flex items-center justify-between border-b border-white/10 pb-2.5">
+            <h3 className="text-sm font-semibold text-zinc-100">Recent Measurements</h3>
+            <button
+              type="button"
+              onClick={openMeasurementModal}
+              className="text-xs font-medium text-red-400 hover:underline cursor-pointer"
+            >
+              + Add
+            </button>
+          </div>
           {measurements.length === 0 ? (
-            <EmptyState title="No measurements" description="Log your first body measurement." />
+            <EmptyState
+              title="No measurements"
+              description="Log your first body measurement."
+              action={
+                <Button size="sm" onClick={openMeasurementModal}>
+                  Log Measurement
+                </Button>
+              }
+            />
           ) : (
             <div className="space-y-3">
               {measurements.slice(0, 3).map((m) => (
                 <div
                   key={m.id}
-                  className="flex items-center justify-between rounded-lg border border-zinc-800 bg-zinc-950/40 px-3 py-2.5 text-xs"
+                  className="flex items-center justify-between rounded-xl border border-white/5 bg-white/[0.03] px-3 py-2.5 text-xs"
                 >
                   <div>
                     <p className="font-semibold text-zinc-100">{formatDate(m.measurementDate)}</p>
@@ -601,26 +879,28 @@ export function TraineeDashboard() {
                 </div>
               ))}
               <ProgressBar
-                label="Adherence Rate"
-                value={completionPct}
+                label="Workout Completion Rate"
+                value={completionStats.pct ?? 0}
                 tone="success"
                 size="sm"
               />
             </div>
           )}
-        </Card>
+        </section>
 
-        <Card
-          title="Trainer Feedback & Nutrition"
-          action={
-            <Link to="/feedback" className="text-xs font-medium text-red-400 hover:underline">
-              All feedback
+        <section id="feedback" className={`${GLASS_PANEL} p-5 scroll-mt-20`}>
+          <div className="mb-3 flex items-center justify-between border-b border-white/10 pb-2.5">
+            <h3 className="text-sm font-semibold text-zinc-100">
+              Trainer Feedback &amp; Nutrition
+            </h3>
+            <Link to="/trainee/nutrition" className="text-xs font-medium text-emerald-400 hover:underline">
+              Nutrition →
             </Link>
-          }
-        >
+          </div>
+
           <div className="space-y-4">
             {latestFeedback ? (
-              <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-3 space-y-1.5">
+              <div className="rounded-xl border border-white/5 bg-white/[0.03] p-3 space-y-1.5">
                 <div className="flex items-center justify-between">
                   <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-100">
                     <MessageSquareText className="h-3.5 w-3.5 text-red-400" />
@@ -640,17 +920,17 @@ export function TraineeDashboard() {
             )}
 
             {nutritionPlan ? (
-              <div className="rounded-lg border border-emerald-500/30 bg-emerald-950/20 p-3 space-y-2">
+              <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/20 p-3 space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-300">
                     <Apple className="h-3.5 w-3.5 text-emerald-400" />
                     {nutritionPlan.name}
                   </span>
                   <Link
-                    to="/nutrition-plans"
+                    to="/trainee/nutrition?tab=logs"
                     className="text-[11px] font-medium text-emerald-400 hover:underline"
                   >
-                    Meals →
+                    Log Meals →
                   </Link>
                 </div>
                 <p className="text-xs text-zinc-300">
@@ -670,8 +950,87 @@ export function TraineeDashboard() {
               <p className="text-xs text-zinc-400">No nutrition plan assigned yet.</p>
             )}
           </div>
-        </Card>
+        </section>
       </div>
+
+      {/* Inline Quick Log Measurement Modal */}
+      <Modal
+        isOpen={measModalOpen}
+        onClose={() => setMeasModalOpen(false)}
+        title="Log Body Measurement"
+        size="md"
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setMeasModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button isLoading={savingMeas} onClick={() => void handleSaveMeasurement()}>
+              Save Measurement
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <DatePicker
+              label="Measurement date"
+              value={measDate}
+              onChange={(e) => setMeasDate(e.target.value)}
+              required
+            />
+            <Input
+              label="Weight (kg)"
+              type="number"
+              step="0.1"
+              value={measWeight}
+              onChange={(e) => setMeasWeight(e.target.value)}
+              required
+            />
+            <Input
+              label="Height (cm)"
+              type="number"
+              value={measHeight}
+              onChange={(e) => setMeasHeight(e.target.value)}
+              required
+            />
+            <Input
+              label="Waist (cm)"
+              type="number"
+              step="0.1"
+              value={measWaist}
+              onChange={(e) => setMeasWaist(e.target.value)}
+            />
+            <Input
+              label="Chest (cm)"
+              type="number"
+              step="0.1"
+              value={measChest}
+              onChange={(e) => setMeasChest(e.target.value)}
+            />
+            <Input
+              label="Hip (cm)"
+              type="number"
+              step="0.1"
+              value={measHip}
+              onChange={(e) => setMeasHip(e.target.value)}
+            />
+            <Input
+              label="Body fat % (optional)"
+              type="number"
+              step="0.1"
+              value={measBodyFat}
+              onChange={(e) => setMeasBodyFat(e.target.value)}
+            />
+          </div>
+          <Textarea
+            label="Notes (optional)"
+            rows={2}
+            value={measNotes}
+            onChange={(e) => setMeasNotes(e.target.value)}
+            placeholder="Morning weigh-in, fasted..."
+          />
+        </div>
+      </Modal>
     </div>
   );
 }
