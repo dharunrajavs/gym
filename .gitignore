@@ -1,9 +1,29 @@
+# Dependencies & build outputs
 node_modules/
 dist/
+firebase/functions/lib/
+backend/functions/lib/
+
+# Environment & secrets
 .env
 .env.*
 !.env.example
+*serviceAccount*.json
+*-firebase-adminsdk-*.json
+
+# Local Firebase state & debug logs
+backend/.firebaserc
+backend/firestore-debug.log
+firestore-debug.log
+firebase-debug.log
+firebase-debug.*.log
+ui-debug.log
+
+# Python virtual environments & caches
 .venv/
 __pycache__/
 *.py[cod]
 
+# Local archive & generated PDF artifacts
+*.zip
+*.pdf
