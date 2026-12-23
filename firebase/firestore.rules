@@ -1,0 +1,558 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // -----------------------------------------------------------------------
+    // Authentication & Role Helpers (Custom Claims or Spark-mode users/{uid})
+    // -----------------------------------------------------------------------
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function hasClaimRole() {
+      return isSignedIn()
+        && ('role' in request.auth.token)
+        && request.auth.token.role != null;
+    }
+
+    function hasActiveUserDoc() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active';
+    }
+
+    function role() {
+      return isSignedIn()
+        ? (hasClaimRole()
+            ? request.auth.token.role
+            : (hasActiveUserDoc()
+                ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role
+                : null))
+        : null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && role() == 'admin';
+    }
+
+    function isTrainer() {
+      return isSignedIn() && role() == 'trainer';
+    }
+
+    function isTrainee() {
+      return isSignedIn() && role() == 'trainee';
+    }
+
+    function isNutritionProfessional() {
+      return isSignedIn() && role() == 'nutrition_professional';
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAssignedTrainer(traineeId) {
+      return isTrainer()
+        && traineeId is string
+        && exists(/databases/$(database)/documents/traineeProfiles/$(traineeId))
+        && get(/databases/$(database)/documents/traineeProfiles/$(traineeId)).data.assignedTrainerId == request.auth.uid;
+    }
+
+    function unchanged(field) {
+      return !(field in request.resource.data)
+        || (field in resource.data && request.resource.data[field] == resource.data[field]);
+    }
+
+    // -----------------------------------------------------------------------
+    // 1. users (Role & status protected; admins provision staff, self-signup locked to active trainee)
+    // -----------------------------------------------------------------------
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+      allow create: if isAdmin()
+        || (isOwner(userId)
+            && request.resource.data.id == userId
+            && request.resource.data.role == 'trainee'
+            && request.resource.data.status == 'active');
+      allow update: if isAdmin()
+        || (isOwner(userId)
+            && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['name', 'phone', 'avatarUrl', 'preferences', 'updatedAt', 'updatedBy'])
+            && unchanged('role')
+            && unchanged('status')
+            && unchanged('email')
+            && unchanged('createdAt'));
+      allow delete: if false;
+    }
+
+    // -----------------------------------------------------------------------
+    // 2. traineeProfiles
+    // -----------------------------------------------------------------------
+    match /traineeProfiles/{traineeId} {
+      allow read: if isAdmin()
+        || (isTrainee() && isOwner(traineeId))
+        || (isTrainer() && resource.data.assignedTrainerId == request.auth.uid)
+        || isNutritionProfessional();
+
+      allow create: if isAdmin()
+        || (isOwner(traineeId)
+            && request.resource.data.id == traineeId
+            && request.resource.data.role == 'trainee'
+            && request.resource.data.status == 'active'
+            && (!('assignedTrainerId' in request.resource.data)
+                || request.resource.data.assignedTrainerId == ''));
+
+      allow update: if isAdmin()
+        || (isTrainer()
+            && resource.data.assignedTrainerId == request.auth.uid
+            && unchanged('assignedTrainerId')
+            && unchanged('role')
+            && unchanged('status')
+            && unchanged('email'))
+        || (isTrainee()
+            && isOwner(traineeId)
+            && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['name', 'phone', 'heightCm', 'currentWeightKg', 'targetWeightKg', 'goalSummary', 'updatedAt', 'updatedBy'])
+            && unchanged('assignedTrainerId')
+            && unchanged('role')
+            && unchanged('status'));
+
+      allow delete: if isAdmin();
+    }
+
+    // -----------------------------------------------------------------------
+    // 3. trainerProfiles
+    // -----------------------------------------------------------------------
+    match /trainerProfiles/{trainerId} {
+      allow read: if isSignedIn();
+      allow create: if isAdmin();
+      allow update: if isAdmin()
+        || (isTrainer()
+            && isOwner(trainerId)
+            && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['name', 'phone', 'specialization', 'bio', 'updatedAt', 'updatedBy'])
+            && unchanged('role')
+            && unchanged('status')
+            && unchanged('maxTrainees'));
+      allow delete: if isAdmin();
+    }
+
+    // -----------------------------------------------------------------------
+    // 4. fitnessGoals
+    // -----------------------------------------------------------------------
+    match /fitnessGoals/{goalId} {
+      allow read: if isAdmin()
+        || (isTrainee() && resource.data.traineeId == request.auth.uid)
+        || isAssignedTrainer(resource.data.traineeId);
+
+      allow create: if isAdmin()
+        || isAssignedTrainer(request.resource.data.traineeId);
+
+      allow update: if isAdmin()
+        || (isAssignedTrainer(resource.data.traineeId)
+            && unchanged('traineeId'));
+
+      allow delete: if isAdmin();
+    }
+
+    // -----------------------------------------------------------------------
+    // 5. workoutPlans & 6. workoutPlanVersions
+    // -----------------------------------------------------------------------
+    match /workoutPlans/{planId} {
+      allow read: if isAdmin()
+        || isTrainer()
+        || (isTrainee() && request.auth.uid in resource.data.assignedTraineeIds);
+
+      allow create: if isAdmin()
+        || (isTrainer()
+            && request.resource.data.createdById == request.auth.uid
+            && request.resource.data.approvalStatus in ['draft', 'pending_review']);
+
+      allow update: if isAdmin()
+        || (isTrainer()
+            && resource.data.createdById == request.auth.uid
+            && (request.resource.data.approvalStatus in ['draft', 'pending_review']
+                || (unchanged('approvalStatus')
+                    && request.resource.data.diff(resource.data).affectedKeys()
+                       .hasOnly(['notes', 'version', 'versionHistory', 'updatedAt', 'updatedBy'])))
+            && unchanged('approvedBy')
+            && unchanged('approvedAt'));
+
+      allow delete: if isAdmin();
+    }
+
+    match /workoutPlanVersions/{versionId} {
+      allow read: if isAdmin() || isTrainer();
+      allow create: if isAdmin() || isTrainer();
+      allow update, delete: if false;
+    }
+
+    // -----------------------------------------------------------------------
+    // 7. nutritionPlans
+    // -----------------------------------------------------------------------
+    match /nutritionPlans/{planId} {
+      allow read: if isAdmin()
+        || isNutritionProfessional()
+        || isTrainer()
+        || (isTrainee() && request.auth.uid in resource.data.assignedTraineeIds);
+
+      allow create: if isAdmin()
+        || isNutritionProfessional()
+        || (isTrainer()
+            && request.resource.data.createdById == request.auth.uid
+            && request.resource.data.approvalStatus in ['draft', 'pending_review']);
+
+      allow update: if isAdmin()
+        || isNutritionProfessional()
+        || (isTrainer()
+            && resource.data.createdById == request.auth.uid
+            && request.resource.data.approvalStatus in ['draft', 'pending_review']
+            && unchanged('approvedByProfessional')
+            && unchanged('approvedAt'));
+
+      allow delete: if isAdmin();
+    }
+
+    // -----------------------------------------------------------------------
+    // 8. workoutSchedules
+    // -----------------------------------------------------------------------
+    match /workoutSchedules/{scheduleId} {
+      function hasValidFutureSlot(data) {
+        return data.date is string
+          && data.startTime is string
+          && data.endTime is string
+          && data.startTime < data.endTime
+          && data.startAtMs is number
+          && data.endAtMs is number
+          && data.endAtMs > data.startAtMs
+          && data.startAtMs >= request.time.toMillis() - 60000;
+      }
+
+      function scheduleTimingUnchanged() {
+        return unchanged('date')
+          && unchanged('startTime')
+          && unchanged('endTime')
+          && unchanged('startAtMs')
+          && unchanged('endAtMs');
+      }
+
+      function hasTimestampBounds(data) {
+        return ('startAtMs' in data)
+          && ('endAtMs' in data)
+          && data.startAtMs is number
+          && data.endAtMs is number;
+      }
+
+      function isValidStatusForTime(existingData, nextData) {
+        let nowMs = request.time.toMillis();
+        let statusUnchanged = nextData.status == existingData.status;
+        let boundsAvailable = hasTimestampBounds(nextData);
+        return statusUnchanged
+          || !boundsAvailable
+          || nextData.status == 'excused'
+          || (nextData.status == 'scheduled' && nowMs < nextData.startAtMs + 60000)
+          || (nextData.status == 'in_progress' && nowMs >= nextData.startAtMs - 60000 && nowMs <= nextData.endAtMs + 60000)
+          || (nextData.status == 'completed' && nowMs >= nextData.startAtMs - 60000)
+          || (nextData.status == 'missed' && nowMs > nextData.endAtMs - 60000);
+      }
+
+      function isTrainerDetailsOnlyEdit(existingData, nextData) {
+        return isTrainer()
+          && existingData.trainerId == request.auth.uid
+          && !nextData.diff(existingData).affectedKeys().hasAny([
+            'trainerId',
+            'traineeId',
+            'status',
+            'startedAt',
+            'completedAt',
+            'excusedAt',
+            'missedAt',
+            'statusUpdatedAt',
+            'statusUpdatedBy',
+            'statusTransitionReason',
+          ])
+          && (scheduleTimingUnchanged() || hasValidFutureSlot(nextData));
+      }
+
+      function isTrainerAutomatedAutoMiss(existingData, nextData) {
+        let allowedKeys = nextData.diff(existingData).affectedKeys().hasOnly([
+          'status',
+          'missedAt',
+          'statusUpdatedAt',
+          'statusUpdatedBy',
+          'statusTransitionReason',
+          'updatedAt',
+          'updatedBy',
+        ]);
+        return isTrainer()
+          && existingData.trainerId == request.auth.uid
+          && allowedKeys
+          && existingData.status == 'scheduled'
+          && nextData.status == 'missed'
+          && hasTimestampBounds(existingData)
+          && request.time.toMillis() > existingData.endAtMs - 60000
+          && ('statusTransitionReason' in nextData)
+          && nextData.statusTransitionReason is string
+          && nextData.statusTransitionReason.matches('^Automated transition:.*');
+      }
+
+      function isValidTraineeCheckIn(existingData, nextData) {
+        let nowMs = request.time.toMillis();
+        let graceMs = 600000; // 10-minute early check-in grace window
+        let allowedKeys = nextData.diff(existingData).affectedKeys().hasOnly([
+          'status',
+          'startedAt',
+          'completedAt',
+          'excusedAt',
+          'statusUpdatedAt',
+          'statusUpdatedBy',
+          'statusTransitionReason',
+          'updatedAt',
+          'updatedBy',
+        ]);
+        let canStart = existingData.status == 'scheduled'
+          && nextData.status == 'in_progress'
+          && (!hasTimestampBounds(existingData)
+              || (nowMs >= existingData.startAtMs - graceMs - 60000
+                  && nowMs <= existingData.endAtMs + 60000));
+        let canComplete = existingData.status == 'in_progress'
+          && nextData.status == 'completed'
+          && (!hasTimestampBounds(existingData)
+              || nowMs >= existingData.startAtMs - graceMs - 60000);
+        let canRequestExcuse = existingData.status == 'scheduled'
+          && nextData.status == 'excused'
+          && (!hasTimestampBounds(existingData)
+              || nowMs <= existingData.endAtMs + 60000)
+          && ('excusedAt' in nextData)
+          && nextData.excusedAt is string
+          && ('statusTransitionReason' in nextData)
+          && nextData.statusTransitionReason is string
+          && nextData.statusTransitionReason.size() >= 3;
+        return isTrainee()
+          && existingData.traineeId == request.auth.uid
+          && allowedKeys
+          && unchanged('trainerId')
+          && unchanged('traineeId')
+          && scheduleTimingUnchanged()
+          && (canStart || canComplete || canRequestExcuse);
+      }
+
+      allow read: if isAdmin()
+        || (isTrainer() && resource.data.trainerId == request.auth.uid)
+        || (isTrainee() && resource.data.traineeId == request.auth.uid);
+
+      allow create: if (isAdmin()
+            || (isTrainer()
+                && request.resource.data.trainerId == request.auth.uid
+                && isAssignedTrainer(request.resource.data.traineeId)))
+        && hasValidFutureSlot(request.resource.data)
+        && request.resource.data.status == 'scheduled';
+
+      allow update: if (isAdmin()
+              && (scheduleTimingUnchanged() || hasValidFutureSlot(request.resource.data))
+              && isValidStatusForTime(resource.data, request.resource.data))
+        || isTrainerDetailsOnlyEdit(resource.data, request.resource.data)
+        || isTrainerAutomatedAutoMiss(resource.data, request.resource.data)
+        || isValidTraineeCheckIn(resource.data, request.resource.data);
+
+      allow delete: if isAdmin();
+    }
+
+    // -----------------------------------------------------------------------
+    // 9. workoutLogs
+    // -----------------------------------------------------------------------
+    match /workoutLogs/{logId} {
+      allow read: if isAdmin()
+        || (isTrainer() && resource.data.trainerId == request.auth.uid)
+        || (isTrainee() && resource.data.traineeId == request.auth.uid);
+
+      allow create: if isAdmin()
+        || (isTrainee() && request.resource.data.traineeId == request.auth.uid)
+        || (isTrainer()
+            && request.resource.data.trainerId == request.auth.uid
+            && isAssignedTrainer(request.resource.data.traineeId));
+
+      allow update: if isAdmin()
+        || (isTrainer()
+            && resource.data.trainerId == request.auth.uid
+            && unchanged('traineeId')
+            && unchanged('trainerId'))
+        || (isTrainee()
+            && resource.data.traineeId == request.auth.uid
+            && unchanged('traineeId')
+            && unchanged('trainerId')
+            && unchanged('trainerNotes'));
+
+      allow delete: if isAdmin();
+    }
+
+    // -----------------------------------------------------------------------
+    // 10. mealLogs
+    // -----------------------------------------------------------------------
+    match /mealLogs/{logId} {
+      allow read: if isAdmin()
+        || isNutritionProfessional()
+        || isAssignedTrainer(resource.data.traineeId)
+        || (isTrainee() && resource.data.traineeId == request.auth.uid);
+
+      allow create: if isAdmin()
+        || (isTrainee() && request.resource.data.traineeId == request.auth.uid);
+
+      allow update: if isAdmin()
+        || (isTrainee()
+            && resource.data.traineeId == request.auth.uid
+            && unchanged('traineeId'));
+
+      allow delete: if isAdmin();
+    }
+
+    // -----------------------------------------------------------------------
+    // 11. bodyMeasurements
+    // -----------------------------------------------------------------------
+    match /bodyMeasurements/{measurementId} {
+      allow read: if isAdmin()
+        || isAssignedTrainer(resource.data.traineeId)
+        || (isTrainee() && resource.data.traineeId == request.auth.uid)
+        || isNutritionProfessional();
+
+      allow create: if isAdmin()
+        || (isTrainee()
+            && request.resource.data.traineeId == request.auth.uid
+            && request.resource.data.recordedById == request.auth.uid)
+        || (isAssignedTrainer(request.resource.data.traineeId)
+            && request.resource.data.recordedById == request.auth.uid);
+
+      allow update: if isAdmin()
+        || (isAssignedTrainer(resource.data.traineeId) && unchanged('traineeId'))
+        || (isTrainee()
+            && resource.data.traineeId == request.auth.uid
+            && resource.data.recordedById == request.auth.uid
+            && unchanged('traineeId')
+            && unchanged('recordedById'));
+
+      allow delete: if isAdmin();
+    }
+
+    // -----------------------------------------------------------------------
+    // 12. progressFeedback
+    // -----------------------------------------------------------------------
+    match /progressFeedback/{feedbackId} {
+      allow read: if isAdmin()
+        || (isTrainer() && resource.data.trainerId == request.auth.uid)
+        || (isTrainee() && resource.data.traineeId == request.auth.uid);
+
+      allow create: if isAdmin()
+        || (isTrainee() && request.resource.data.traineeId == request.auth.uid)
+        || (isTrainer()
+            && request.resource.data.trainerId == request.auth.uid
+            && isAssignedTrainer(request.resource.data.traineeId));
+
+      allow update: if isAdmin()
+        || (isTrainer()
+            && resource.data.trainerId == request.auth.uid
+            && unchanged('traineeId')
+            && unchanged('trainerId'));
+
+      allow delete: if isAdmin();
+    }
+
+    // -----------------------------------------------------------------------
+    // 13. notifications (Recipient can read & mark read; active users/functions create)
+    // -----------------------------------------------------------------------
+    match /notifications/{notifId} {
+      allow read: if isAdmin()
+        || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if (isAdmin() || isTrainer() || isNutritionProfessional() || isTrainee())
+        && request.resource.data.userId is string
+        && request.resource.data.isRead == false;
+      allow delete: if false;
+      allow update: if isAdmin()
+        || (isSignedIn()
+            && resource.data.userId == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isRead']));
+    }
+
+    // -----------------------------------------------------------------------
+    // 14. auditLogs (Immutable append-only; written by Cloud Functions or authorized staff)
+    // -----------------------------------------------------------------------
+    match /auditLogs/{auditId} {
+      allow read: if isAdmin();
+      allow create: if ((isAdmin() || isTrainer() || isNutritionProfessional())
+            && request.resource.data.actorUid == request.auth.uid)
+        || (isTrainee()
+            && request.resource.data.actorUid == request.auth.uid
+            && ((request.resource.data.targetCollection == 'workoutSchedules'
+                  && request.resource.data.action in [
+                    'SCHEDULE_WORKOUT_STARTED',
+                    'SCHEDULE_WORKOUT_COMPLETED',
+                    'SCHEDULE_EXCUSE_SUBMITTED',
+                  ])
+                || (request.resource.data.targetCollection == 'aiAnalysisResults'
+                  && request.resource.data.action == 'ROLE_AI_ASSISTANT_RUN')));
+      allow update, delete: if false;
+    }
+
+    // -----------------------------------------------------------------------
+    // 15. Stage 3 AI Analytics & Human-in-the-Loop Review Collections
+    // -----------------------------------------------------------------------
+    match /aiAnalysisResults/{docId} {
+      allow read: if isAdmin()
+        || isNutritionProfessional()
+        || isAssignedTrainer(resource.data.traineeId)
+        || (isTrainee() && resource.data.traineeId == request.auth.uid);
+      allow create: if isAdmin()
+        || isNutritionProfessional()
+        || isAssignedTrainer(request.resource.data.traineeId)
+        || (isTrainee()
+            && request.resource.data.traineeId == request.auth.uid
+            && request.resource.data.analyzedByUid == request.auth.uid
+            && request.resource.data.assistantRole == 'trainee');
+      allow update: if isAdmin()
+        || isNutritionProfessional()
+        || isAssignedTrainer(request.resource.data.traineeId);
+      allow delete: if isAdmin();
+    }
+
+    match /aiAlerts/{docId} {
+      allow read: if isAdmin()
+        || isNutritionProfessional()
+        || isAssignedTrainer(resource.data.traineeId);
+      allow create: if isAdmin()
+        || isNutritionProfessional()
+        || isAssignedTrainer(request.resource.data.traineeId)
+        || (isTrainee()
+            && request.resource.data.traineeId == request.auth.uid
+            && request.resource.data.analyzedByUid == request.auth.uid
+            && request.resource.data.assistantRole == 'trainee');
+      allow update: if isAdmin()
+        || isNutritionProfessional()
+        || isAssignedTrainer(request.resource.data.traineeId);
+      allow delete: if isAdmin();
+    }
+
+    match /reviewSuggestions/{docId} {
+      allow read: if isAdmin()
+        || isNutritionProfessional()
+        || isAssignedTrainer(resource.data.traineeId);
+      allow create: if isAdmin()
+        || isNutritionProfessional()
+        || isAssignedTrainer(request.resource.data.traineeId);
+      allow update: if isAdmin()
+        || isNutritionProfessional()
+        || (isAssignedTrainer(resource.data.traineeId) && unchanged('traineeId'));
+      allow delete: if isAdmin();
+    }
+
+    match /reviewActions/{docId} {
+      allow read: if isAdmin()
+        || isNutritionProfessional()
+        || isAssignedTrainer(resource.data.traineeId);
+      allow create: if (isAdmin()
+            || isNutritionProfessional()
+            || isAssignedTrainer(request.resource.data.traineeId))
+        && request.resource.data.actorUid == request.auth.uid;
+      allow update, delete: if false;
+    }
+  }
+}
