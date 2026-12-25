@@ -67,6 +67,7 @@ import {
 } from '../../utils/formatters';
 import {
   getScheduleDisplayBadge,
+  matchesTraineeSchedule,
   resolveEffectiveScheduleStatus,
 } from '../../utils/scheduleStatus';
 
@@ -157,7 +158,70 @@ export function WorkoutPlansPage() {
   });
 
   const userId = user?.id;
+  const userEmail = user?.email?.trim().toLowerCase() ?? '';
   const userRole = user?.role;
+
+  const myTraineeIdSet = useMemo(() => {
+    const ids = new Set<string>();
+    if (userId) ids.add(userId);
+    if (userRole === 'trainee') {
+      for (const t of trainees) {
+        const matchesSelf =
+          t.id === userId ||
+          t.uid === userId ||
+          t.userId === userId ||
+          (userEmail && t.email.trim().toLowerCase() === userEmail);
+        if (matchesSelf) {
+          ids.add(t.id);
+          if (t.uid) ids.add(t.uid);
+          if (t.userId) ids.add(t.userId);
+        }
+      }
+    }
+    return ids;
+  }, [trainees, userEmail, userId, userRole]);
+
+  const scopeTraineeViews = useCallback(
+    (
+      loadedPlans: WorkoutPlan[],
+      loadedTrainees: Trainee[],
+      loadedSchedules: WorkoutSchedule[]
+    ) => {
+      if (userRole !== 'trainee' || !userId) {
+        return {
+          visiblePlans: loadedPlans,
+          visibleSchedules: [] as WorkoutSchedule[],
+        };
+      }
+      const matchedProfile = loadedTrainees.find(
+        (t) =>
+          t.id === userId ||
+          t.uid === userId ||
+          t.userId === userId ||
+          (userEmail && t.email.trim().toLowerCase() === userEmail)
+      );
+      const ids = new Set<string>(
+        [userId, matchedProfile?.id, matchedProfile?.uid, matchedProfile?.userId].filter(
+          (v): v is string => Boolean(v)
+        )
+      );
+      const visiblePlans = loadedPlans.filter(
+        (p) =>
+          p.id === matchedProfile?.currentWorkoutPlanId ||
+          p.assignedTraineeIds.some((id) => ids.has(id)) ||
+          p.approvalStatus === 'approved'
+      );
+      const visibleSchedules = Array.from(
+        new Map(
+          loadedSchedules
+            .filter((s) => matchesTraineeSchedule(s, ids, userEmail || matchedProfile?.email))
+            .map((s) => [s.id, s])
+        ).values()
+      ).sort((a, b) => `${b.date} ${b.startTime}`.localeCompare(`${a.date} ${a.startTime}`));
+      return { visiblePlans, visibleSchedules };
+    },
+    [userEmail, userId, userRole]
+  );
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -169,21 +233,14 @@ export function WorkoutPlansPage() {
         userRole === 'trainee' ? scheduleService.list() : Promise.resolve({ data: [] as WorkoutSchedule[] }),
         userRole === 'trainee' ? workoutLogService.list() : Promise.resolve({ data: [] as WorkoutLog[] }),
       ]);
-      const visiblePlans =
-        userRole === 'trainee' && userId
-          ? wpRes.data.filter(
-              (p) => p.assignedTraineeIds.includes(userId) || p.approvalStatus === 'approved'
-            )
-          : wpRes.data;
+      const { visiblePlans, visibleSchedules } = scopeTraineeViews(
+        wpRes.data,
+        tRes.data,
+        sRes.data
+      );
       setPlans(visiblePlans);
       setTrainees(tRes.data);
-      setMySchedules(
-        userRole === 'trainee' && userId
-          ? sRes.data
-              .filter((s) => s.traineeId === userId)
-              .sort((a, b) => `${b.date} ${b.startTime}`.localeCompare(`${a.date} ${a.startTime}`))
-          : []
-      );
+      setMySchedules(visibleSchedules);
       setMyLogs(userRole === 'trainee' ? lRes.data : []);
       setIsSample(wpRes.isSampleData);
     } catch (err) {
@@ -191,7 +248,7 @@ export function WorkoutPlansPage() {
     } finally {
       setLoading(false);
     }
-  }, [userId, userRole]);
+  }, [scopeTraineeViews, userRole]);
 
   useEffect(() => {
     let active = true;
@@ -203,21 +260,14 @@ export function WorkoutPlansPage() {
     ])
       .then(([wpRes, tRes, sRes, lRes]) => {
         if (!active) return;
-        const visiblePlans =
-          userRole === 'trainee' && userId
-            ? wpRes.data.filter(
-                (p) => p.assignedTraineeIds.includes(userId) || p.approvalStatus === 'approved'
-              )
-            : wpRes.data;
+        const { visiblePlans, visibleSchedules } = scopeTraineeViews(
+          wpRes.data,
+          tRes.data,
+          sRes.data
+        );
         setPlans(visiblePlans);
         setTrainees(tRes.data);
-        setMySchedules(
-          userRole === 'trainee' && userId
-            ? sRes.data
-                .filter((s) => s.traineeId === userId)
-                .sort((a, b) => `${b.date} ${b.startTime}`.localeCompare(`${a.date} ${a.startTime}`))
-            : []
-        );
+        setMySchedules(visibleSchedules);
         setMyLogs(userRole === 'trainee' ? lRes.data : []);
         setIsSample(wpRes.isSampleData);
         setError(null);
@@ -232,18 +282,57 @@ export function WorkoutPlansPage() {
     return () => {
       active = false;
     };
-  }, [userId, userRole]);
+  }, [scopeTraineeViews, userRole]);
 
   useEffect(() => {
     if (userRole !== 'trainee' || !userId) return;
-    return scheduleService.subscribe((next) => {
-      setMySchedules(
-        next
-          .filter((s) => s.traineeId === userId)
-          .sort((a, b) => `${b.date} ${b.startTime}`.localeCompare(`${a.date} ${a.startTime}`))
-      );
-    });
-  }, [userId, userRole]);
+    return scheduleService.subscribe(
+      (next) => {
+        setMySchedules(
+          Array.from(
+            new Map(
+              next
+                .filter((s) => matchesTraineeSchedule(s, myTraineeIdSet, userEmail))
+                .map((s) => [s.id, s])
+            ).values()
+          ).sort((a, b) => `${b.date} ${b.startTime}`.localeCompare(`${a.date} ${a.startTime}`))
+        );
+      },
+      (err) => {
+        notify.error('Live workout sync interrupted', err.message);
+      }
+    );
+  }, [myTraineeIdSet, userEmail, userId, userRole]);
+
+  const matchedCurrentPlanId = useMemo(() => {
+    if (userRole !== 'trainee' || !userId) return undefined;
+    return trainees.find(
+      (t) =>
+        t.id === userId ||
+        t.uid === userId ||
+        t.userId === userId ||
+        (userEmail && t.email.trim().toLowerCase() === userEmail)
+    )?.currentWorkoutPlanId;
+  }, [trainees, userEmail, userId, userRole]);
+
+  useEffect(() => {
+    if (userRole !== 'trainee' || !userId) return;
+    return workoutPlanService.subscribe(
+      (next) => {
+        setPlans(
+          next.filter(
+            (p) =>
+              p.id === matchedCurrentPlanId ||
+              p.assignedTraineeIds.some((id) => myTraineeIdSet.has(id)) ||
+              p.approvalStatus === 'approved'
+          )
+        );
+      },
+      (err) => {
+        notify.error('Live workout plan sync interrupted', err.message);
+      }
+    );
+  }, [matchedCurrentPlanId, myTraineeIdSet, userId, userRole]);
 
   const handleStartWorkout = async (schedule: WorkoutSchedule) => {
     setActiveActionId(schedule.id);

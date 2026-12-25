@@ -14,14 +14,15 @@ import {
   User,
   Users,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { Navigate, useNavigate } from 'react-router-dom';
 import { z } from 'zod';
 import { Button, Input, Modal, notify } from '../../components/ui';
 import { useAuth } from '../../context/useAuth';
 import { IS_MOCK_DATA_MODE, isFirebaseConfigured } from '../../services/firebase';
-import type { UserRole } from '../../types';
+import { getMockDb, subscribeMockDb } from '../../services/mockStore';
+import type { Trainee, UserRole } from '../../types';
 
 const loginSchema = z.object({
   email: z.string().email('Please enter a valid email address.'),
@@ -104,8 +105,40 @@ export function LoginPage() {
   const [authError, setAuthError] = useState<string | null>(null);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [demoLoadingRole, setDemoLoadingRole] = useState<UserRole | null>(null);
+  const [demoTrainees, setDemoTrainees] = useState<Trainee[]>(() =>
+    IS_MOCK_DATA_MODE ? getMockDb().trainees : []
+  );
+  const [selectedDemoTraineeId, setSelectedDemoTraineeId] = useState<string>(() => {
+    if (!IS_MOCK_DATA_MODE) return '';
+    const list = getMockDb().trainees;
+    return (
+      list.find(
+        (t) => t.id === 'trainee-1' || t.email.trim().toLowerCase() === 'trainee@pulsetrack.demo'
+      )?.id ??
+      list[0]?.id ??
+      ''
+    );
+  });
   const [forgotOpen, setForgotOpen] = useState(false);
   const firebaseReady = IS_MOCK_DATA_MODE || isFirebaseConfigured();
+
+  useEffect(() => {
+    if (!IS_MOCK_DATA_MODE) return;
+    return subscribeMockDb(() => {
+      const next = getMockDb().trainees;
+      setDemoTrainees(next);
+      setSelectedDemoTraineeId((prev) =>
+        next.some((t) => t.id === prev)
+          ? prev
+          : (next.find(
+              (t) =>
+                t.id === 'trainee-1' || t.email.trim().toLowerCase() === 'trainee@pulsetrack.demo'
+            )?.id ??
+            next[0]?.id ??
+            '')
+      );
+    });
+  }, []);
 
   const {
     register,
@@ -174,10 +207,13 @@ export function LoginPage() {
     setAuthError(null);
     setDemoLoadingRole(role);
     try {
-      const session = await demoLogin(role);
+      const session = await demoLogin(
+        role,
+        role === 'trainee' ? selectedDemoTraineeId || undefined : undefined
+      );
       notify.info(
         `Signed in as Demo ${role.charAt(0).toUpperCase() + role.slice(1)}`,
-        'Frontend testing mode only'
+        `${session.user.name} — frontend testing mode`
       );
       navigate(getDashboardHome(session.user.role), { replace: true });
     } catch (err) {
@@ -545,6 +581,28 @@ export function LoginPage() {
                   Trainee
                 </Button>
               </div>
+              {demoTrainees.length > 0 && (
+                <div className="space-y-1">
+                  <label
+                    htmlFor="demo-trainee-select"
+                    className="block text-[11px] font-medium text-zinc-400"
+                  >
+                    Demo Trainee Account
+                  </label>
+                  <select
+                    id="demo-trainee-select"
+                    value={selectedDemoTraineeId}
+                    onChange={(e) => setSelectedDemoTraineeId(e.target.value)}
+                    className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-200 focus:border-red-500 focus:outline-none"
+                  >
+                    {demoTrainees.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name} ({t.email})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 text-[11px] text-zinc-500">
                 <span>Fill form:</span>
                 <button

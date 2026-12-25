@@ -44,12 +44,20 @@ import {
   formatDate,
   generateTemporaryPassword,
   getTodayIso,
+  normalizePhoneNumber,
+  sanitizePhoneInput,
+  validatePhoneNumber,
 } from '../../utils/formatters';
 
 const traineeFormSchema = z.object({
   name: z.string().min(2, 'Full name must be at least 2 characters.'),
   email: z.string().email('Enter a valid email address.'),
-  phone: z.string().min(7, 'Enter a valid phone number.'),
+  phone: z.string().superRefine((val, ctx) => {
+    const err = validatePhoneNumber(val);
+    if (err) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: err });
+    }
+  }),
   dateOfBirth: z.string().min(1, 'Date of birth is required.'),
   gender: z.enum(['male', 'female', 'other', 'prefer_not_to_say']),
   heightCm: z.coerce
@@ -112,15 +120,20 @@ export function TraineesPage() {
     register,
     handleSubmit,
     reset,
+    setValue,
     formState: { errors, isSubmitting },
   } = useForm<TraineeFormValues>({
     resolver: zodResolver(traineeFormSchema) as Resolver<TraineeFormValues>,
+    mode: 'onBlur',
+    reValidateMode: 'onChange',
     defaultValues: {
       gender: 'male',
       fitnessGoal: 'fat_loss',
       startDate: getTodayIso(),
     },
   });
+
+  const phoneField = register('phone');
 
   const userId = user?.id;
   const userRole = user?.role;
@@ -132,7 +145,9 @@ export function TraineesPage() {
       const [tRes, trRes] = await Promise.all([traineeService.list(), trainerService.list()]);
       const list =
         userRole === 'trainer'
-          ? tRes.data.filter((t) => t.assignedTrainerId === userId)
+          ? tRes.data.filter(
+              (t) => t.assignedTrainerId === userId || t.trainerId === userId
+            )
           : tRes.data;
       setTrainees(list);
       setTrainers(trRes.data);
@@ -151,7 +166,9 @@ export function TraineesPage() {
         if (!active) return;
         const list =
           userRole === 'trainer'
-            ? tRes.data.filter((t) => t.assignedTrainerId === userId)
+            ? tRes.data.filter(
+                (t) => t.assignedTrainerId === userId || t.trainerId === userId
+              )
             : tRes.data;
         setTrainees(list);
         setTrainers(trRes.data);
@@ -245,7 +262,7 @@ export function TraineesPage() {
     reset({
       name: t.name,
       email: t.email,
-      phone: t.phone ?? '',
+      phone: sanitizePhoneInput(t.phone ?? ''),
       dateOfBirth: t.dateOfBirth,
       gender: t.gender,
       heightCm: t.heightCm,
@@ -266,11 +283,14 @@ export function TraineesPage() {
           ? undefined
           : Number(values.targetWeightKg);
 
+      const normalizedEmail = values.email.trim().toLowerCase();
+      const normalizedPhone = normalizePhoneNumber(values.phone);
+
       if (editingTrainee) {
         const res = await traineeService.update(editingTrainee.id, {
-          name: values.name,
-          email: values.email,
-          phone: values.phone,
+          name: values.name.trim(),
+          email: normalizedEmail,
+          phone: normalizedPhone,
           dateOfBirth: values.dateOfBirth,
           gender: values.gender as Gender,
           heightCm: values.heightCm,
@@ -278,6 +298,7 @@ export function TraineesPage() {
           fitnessGoal: values.fitnessGoal as FitnessGoalType,
           targetWeightKg: targetWeight,
           assignedTrainerId: values.assignedTrainerId,
+          trainerId: values.assignedTrainerId,
           startDate: values.startDate,
           goalSummary: values.goalSummary,
         });
@@ -289,9 +310,9 @@ export function TraineesPage() {
             ? values.password?.trim() || generateTemporaryPassword()
             : undefined;
         const res = await traineeService.create({
-          name: values.name,
-          email: values.email,
-          phone: values.phone,
+          name: values.name.trim(),
+          email: normalizedEmail,
+          phone: normalizedPhone,
           dateOfBirth: values.dateOfBirth,
           gender: values.gender as Gender,
           heightCm: values.heightCm,
@@ -299,6 +320,7 @@ export function TraineesPage() {
           fitnessGoal: values.fitnessGoal as FitnessGoalType,
           targetWeightKg: targetWeight,
           assignedTrainerId: values.assignedTrainerId,
+          trainerId: values.assignedTrainerId,
           startDate: values.startDate,
           goalSummary: values.goalSummary,
           ...(initialPassword ? { password: initialPassword } : {}),
@@ -562,10 +584,32 @@ export function TraineesPage() {
             />
             <Input
               label="Phone number"
+              type="tel"
+              inputMode="tel"
+              autoComplete="tel"
+              maxLength={22}
               placeholder="+1 (415) 555-0192"
+              hint="10 digits local, or + followed by up to 15 digits (E.164)."
               error={errors.phone?.message}
               required
-              {...register('phone')}
+              {...phoneField}
+              onChange={(e) => {
+                const cleaned = sanitizePhoneInput(e.target.value);
+                e.target.value = cleaned;
+                setValue('phone', cleaned, { shouldDirty: true, shouldValidate: true });
+              }}
+              onPaste={(e) => {
+                e.preventDefault();
+                const inputEl = e.currentTarget;
+                const current = inputEl.value;
+                const start = inputEl.selectionStart ?? current.length;
+                const end = inputEl.selectionEnd ?? current.length;
+                const pasted = e.clipboardData.getData('text');
+                const combined = `${current.slice(0, start)}${pasted}${current.slice(end)}`;
+                const cleaned = sanitizePhoneInput(combined);
+                inputEl.value = cleaned;
+                setValue('phone', cleaned, { shouldDirty: true, shouldValidate: true });
+              }}
             />
             <DatePicker
               label="Date of birth"

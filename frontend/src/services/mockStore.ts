@@ -38,6 +38,26 @@ import {
 } from './mockData';
 
 const STORAGE_KEY = 'pulsetrack_mock_db_v2';
+export const MOCK_DB_UPDATED_EVENT = 'pulsetrack:mock-db-updated';
+
+function normalizeTraineeLink(t: Trainee): Trainee {
+  const linkedTrainerId = t.assignedTrainerId || t.trainerId || '';
+  return {
+    ...t,
+    uid: t.uid || t.id,
+    userId: t.userId || t.id,
+    assignedTrainerId: linkedTrainerId,
+    trainerId: linkedTrainerId,
+  };
+}
+
+function normalizeUserLink<T extends User>(u: T): T {
+  return {
+    ...u,
+    uid: u.uid || u.id,
+    userId: u.userId || u.id,
+  };
+}
 
 export interface MockDatabase {
   admin: User;
@@ -98,6 +118,9 @@ export function getMockDb(): MockDatabase {
     return {
       ...fallback,
       ...parsed,
+      admin: normalizeUserLink(parsed.admin ?? fallback.admin),
+      trainers: (parsed.trainers ?? fallback.trainers).map(normalizeUserLink),
+      trainees: (parsed.trainees ?? fallback.trainees).map(normalizeTraineeLink),
       fitnessGoals:
         parsed.fitnessGoals && parsed.fitnessGoals.length > 0
           ? parsed.fitnessGoals
@@ -105,6 +128,15 @@ export function getMockDb(): MockDatabase {
       mealLogs:
         parsed.mealLogs && parsed.mealLogs.length > 0 ? parsed.mealLogs : fallback.mealLogs,
       reviewFlags: parsed.reviewFlags ?? [],
+      notifications: (parsed.notifications ?? fallback.notifications).map((n) => {
+        if (n.id === 'notif-1' && n.userId === 'all') {
+          return { ...n, userId: 'trainer-1' };
+        }
+        if (n.id === 'notif-3' && n.userId === 'all') {
+          return { ...n, userId: 'trainee-1' };
+        }
+        return n;
+      }),
       aiAnalysisResults: parsed.aiAnalysisResults ?? [],
       aiAlerts: parsed.aiAlerts ?? [],
       reviewSuggestions: parsed.reviewSuggestions ?? [],
@@ -123,6 +155,29 @@ export function getMockDb(): MockDatabase {
 
 export function saveMockDb(db: MockDatabase): void {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(MOCK_DB_UPDATED_EVENT));
+  }
+}
+
+export function subscribeMockDb(onUpdate: () => void): () => void {
+  if (typeof window === 'undefined') {
+    return () => {};
+  }
+  const handleStorage = (event: StorageEvent) => {
+    if (!event.key || event.key === STORAGE_KEY) {
+      onUpdate();
+    }
+  };
+  const handleLocal = () => {
+    onUpdate();
+  };
+  window.addEventListener('storage', handleStorage);
+  window.addEventListener(MOCK_DB_UPDATED_EVENT, handleLocal);
+  return () => {
+    window.removeEventListener('storage', handleStorage);
+    window.removeEventListener(MOCK_DB_UPDATED_EVENT, handleLocal);
+  };
 }
 
 export function resetMockDb(): MockDatabase {

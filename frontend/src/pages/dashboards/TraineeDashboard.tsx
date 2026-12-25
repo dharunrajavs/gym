@@ -71,6 +71,7 @@ import {
 } from '../../utils/formatters';
 import {
   getScheduleDisplayBadge,
+  matchesTraineeSchedule,
   resolveEffectiveScheduleStatus,
 } from '../../utils/scheduleStatus';
 
@@ -152,19 +153,30 @@ export function TraineeDashboard() {
       ]);
 
       const profile = tRes.data;
+      const idSet = new Set<string>(
+        [profile.id, profile.uid, profile.userId, targetId].filter((v): v is string => Boolean(v))
+      );
       setTrainee(profile);
-      setSchedules(sRes.data.filter((s) => s.traineeId === profile.id));
-      setLogs(lRes.data.filter((l) => l.traineeId === profile.id));
+      setSchedules(
+        Array.from(
+          new Map(
+            sRes.data
+              .filter((s) => matchesTraineeSchedule(s, idSet, profile.email))
+              .map((s) => [s.id, s])
+          ).values()
+        )
+      );
+      setLogs(lRes.data.filter((l) => idSet.has(l.traineeId)));
       setMeasurements(mRes.data);
-      setFeedback(fbRes.data.filter((f) => f.traineeId === profile.id));
+      setFeedback(fbRes.data.filter((f) => idSet.has(f.traineeId)));
       setNutritionPlan(
         nRes.data.find((np) => np.id === profile.currentNutritionPlanId) ??
-          nRes.data.find((np) => np.assignedTraineeIds.includes(profile.id)) ??
+          nRes.data.find((np) => np.assignedTraineeIds.some((id) => idSet.has(id))) ??
           null
       );
       setWorkoutPlan(
         wpRes.data.find((wp) => wp.id === profile.currentWorkoutPlanId) ??
-          wpRes.data.find((wp) => wp.assignedTraineeIds.includes(profile.id)) ??
+          wpRes.data.find((wp) => wp.assignedTraineeIds.some((id) => idSet.has(id))) ??
           null
       );
       setIsSample(tRes.isSampleData);
@@ -189,19 +201,30 @@ export function TraineeDashboard() {
       .then(([tRes, sRes, lRes, mRes, fbRes, nRes, wpRes]) => {
         if (!active) return;
         const profile = tRes.data;
+        const idSet = new Set<string>(
+          [profile.id, profile.uid, profile.userId, targetId].filter((v): v is string => Boolean(v))
+        );
         setTrainee(profile);
-        setSchedules(sRes.data.filter((s) => s.traineeId === profile.id));
-        setLogs(lRes.data.filter((l) => l.traineeId === profile.id));
+        setSchedules(
+          Array.from(
+            new Map(
+              sRes.data
+                .filter((s) => matchesTraineeSchedule(s, idSet, profile.email))
+                .map((s) => [s.id, s])
+            ).values()
+          )
+        );
+        setLogs(lRes.data.filter((l) => idSet.has(l.traineeId)));
         setMeasurements(mRes.data);
-        setFeedback(fbRes.data.filter((f) => f.traineeId === profile.id));
+        setFeedback(fbRes.data.filter((f) => idSet.has(f.traineeId)));
         setNutritionPlan(
           nRes.data.find((np) => np.id === profile.currentNutritionPlanId) ??
-            nRes.data.find((np) => np.assignedTraineeIds.includes(profile.id)) ??
+            nRes.data.find((np) => np.assignedTraineeIds.some((id) => idSet.has(id))) ??
             null
         );
         setWorkoutPlan(
           wpRes.data.find((wp) => wp.id === profile.currentWorkoutPlanId) ??
-            wpRes.data.find((wp) => wp.assignedTraineeIds.includes(profile.id)) ??
+            wpRes.data.find((wp) => wp.assignedTraineeIds.some((id) => idSet.has(id))) ??
             null
         );
         setIsSample(tRes.isSampleData);
@@ -219,13 +242,76 @@ export function TraineeDashboard() {
     };
   }, [targetId]);
 
+  const traineeIdSet = useMemo(() => {
+    const ids = new Set<string>();
+    if (targetId) ids.add(targetId);
+    if (trainee) {
+      ids.add(trainee.id);
+      if (trainee.uid) ids.add(trainee.uid);
+      if (trainee.userId) ids.add(trainee.userId);
+    }
+    return ids;
+  }, [targetId, trainee]);
+
   useEffect(() => {
     if (!targetId) return;
-    return scheduleService.subscribe((next) => {
-      const scoped = next.filter((s) => s.traineeId === targetId);
-      setSchedules(Array.from(new Map(scoped.map((s) => [s.id, s])).values()));
-    });
-  }, [targetId]);
+    const email = trainee?.email ?? user?.email ?? '';
+    return scheduleService.subscribe(
+      (next) => {
+        const scoped = next.filter((s) => matchesTraineeSchedule(s, traineeIdSet, email));
+        setSchedules(Array.from(new Map(scoped.map((s) => [s.id, s])).values()));
+      },
+      (err) => {
+        notify.error('Live workout sync interrupted', err.message);
+      }
+    );
+  }, [targetId, trainee?.email, traineeIdSet, user?.email]);
+
+  useEffect(() => {
+    if (!targetId) return;
+    const currentPlanId = trainee?.currentWorkoutPlanId;
+    return workoutPlanService.subscribe(
+      (next) => {
+        setWorkoutPlan(
+          next.find((wp) => wp.id === currentPlanId) ??
+            next.find((wp) => wp.assignedTraineeIds.some((id) => traineeIdSet.has(id))) ??
+            null
+        );
+      },
+      (err) => {
+        notify.error('Live workout plan sync interrupted', err.message);
+      }
+    );
+  }, [targetId, trainee?.currentWorkoutPlanId, traineeIdSet]);
+
+  useEffect(() => {
+    if (!targetId) return;
+    const currentNutritionId = trainee?.currentNutritionPlanId;
+    const unsubNutrition = nutritionPlanService.subscribe(
+      (next) => {
+        setNutritionPlan(
+          next.find((np) => np.id === currentNutritionId) ??
+            next.find((np) => np.assignedTraineeIds.some((id) => traineeIdSet.has(id))) ??
+            null
+        );
+      },
+      (err) => {
+        notify.error('Live nutrition plan sync interrupted', err.message);
+      }
+    );
+    const unsubLogs = workoutLogService.subscribe(
+      (next) => {
+        setLogs(next.filter((l) => traineeIdSet.has(l.traineeId)));
+      },
+      (err) => {
+        notify.error('Live workout log sync interrupted', err.message);
+      }
+    );
+    return () => {
+      unsubNutrition();
+      unsubLogs();
+    };
+  }, [targetId, trainee?.currentNutritionPlanId, traineeIdSet]);
 
   const effectiveSchedules = useMemo(
     () =>

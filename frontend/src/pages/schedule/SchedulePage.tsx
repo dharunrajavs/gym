@@ -50,6 +50,7 @@ import type {
   WorkoutSchedule,
 } from '../../types';
 import {
+  addDaysIso,
   formatDate,
   formatDateTime,
   formatTime12Hour,
@@ -62,6 +63,7 @@ import {
   getLocalTimeZone,
   getScheduleDisplayBadge,
   getScheduleTimePhase,
+  matchesTraineeSchedule,
   resolveEffectiveScheduleStatus,
   validateScheduleSlot,
   validateStatusTransition,
@@ -143,7 +145,55 @@ export function SchedulePage() {
   }, []);
 
   const userId = user?.id;
+  const userEmail = user?.email?.trim().toLowerCase() ?? '';
   const userRole = user?.role;
+
+  const myTraineeIdSet = useMemo(() => {
+    const ids = new Set<string>();
+    if (userId) ids.add(userId);
+    if (userRole === 'trainee') {
+      for (const t of trainees) {
+        const matchesSelf =
+          t.id === userId ||
+          t.uid === userId ||
+          t.userId === userId ||
+          (userEmail && t.email.trim().toLowerCase() === userEmail);
+        if (matchesSelf) {
+          ids.add(t.id);
+          if (t.uid) ids.add(t.uid);
+          if (t.userId) ids.add(t.userId);
+        }
+      }
+    }
+    return ids;
+  }, [trainees, userEmail, userId, userRole]);
+
+  const filterVisibleSchedules = useCallback(
+    (items: WorkoutSchedule[], loadedTrainees: Trainee[]) => {
+      if (userRole === 'trainer') {
+        return items.filter((s) => s.trainerId === userId);
+      }
+      if (userRole === 'trainee') {
+        const ids = new Set<string>();
+        if (userId) ids.add(userId);
+        for (const t of loadedTrainees) {
+          const matchesSelf =
+            t.id === userId ||
+            t.uid === userId ||
+            t.userId === userId ||
+            (userEmail && t.email.trim().toLowerCase() === userEmail);
+          if (matchesSelf) {
+            ids.add(t.id);
+            if (t.uid) ids.add(t.uid);
+            if (t.userId) ids.add(t.userId);
+          }
+        }
+        return items.filter((s) => matchesTraineeSchedule(s, ids, userEmail));
+      }
+      return items;
+    },
+    [userEmail, userId, userRole]
+  );
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -159,18 +209,19 @@ export function SchedulePage() {
         workoutLogService.list(),
       ]);
 
-      let visible = sRes.data;
-      if (userRole === 'trainer') {
-        visible = visible.filter((s) => s.trainerId === userId);
-      } else if (userRole === 'trainee') {
-        visible = visible.filter((s) => s.traineeId === userId);
-      }
+      const scopedTrainees =
+        userRole === 'trainer'
+          ? tRes.data.filter(
+              (t) => t.assignedTrainerId === userId || t.trainerId === userId
+            )
+          : tRes.data;
+      let visible = filterVisibleSchedules(sRes.data, tRes.data);
       if (canManage) {
         visible = await scheduleService.syncExpiredSchedules(visible, lRes.data);
       }
-      setSchedules(visible);
+      setSchedules(Array.from(new Map(visible.map((s) => [s.id, s])).values()));
       setLogs(lRes.data);
-      setTrainees(tRes.data);
+      setTrainees(scopedTrainees);
       setTrainers(trRes.data);
       setPlans(wpRes.data);
       setIsSample(sRes.isSampleData);
@@ -179,7 +230,7 @@ export function SchedulePage() {
     } finally {
       setLoading(false);
     }
-  }, [canManage, userId, userRole]);
+  }, [canManage, filterVisibleSchedules, userId, userRole]);
 
   useEffect(() => {
     let active = true;
@@ -194,19 +245,20 @@ export function SchedulePage() {
     ])
       .then(async ([sRes, tRes, trRes, wpRes, lRes]) => {
         if (!active) return;
-        let visible = sRes.data;
-        if (userRole === 'trainer') {
-          visible = visible.filter((s) => s.trainerId === userId);
-        } else if (userRole === 'trainee') {
-          visible = visible.filter((s) => s.traineeId === userId);
-        }
+        const scopedTrainees =
+          userRole === 'trainer'
+            ? tRes.data.filter(
+                (t) => t.assignedTrainerId === userId || t.trainerId === userId
+              )
+            : tRes.data;
+        let visible = filterVisibleSchedules(sRes.data, tRes.data);
         if (canManage) {
           visible = await scheduleService.syncExpiredSchedules(visible, lRes.data);
         }
         if (!active) return;
-        setSchedules(visible);
+        setSchedules(Array.from(new Map(visible.map((s) => [s.id, s])).values()));
         setLogs(lRes.data);
-        setTrainees(tRes.data);
+        setTrainees(scopedTrainees);
         setTrainers(trRes.data);
         setPlans(wpRes.data);
         setIsSample(sRes.isSampleData);
@@ -222,23 +274,28 @@ export function SchedulePage() {
     return () => {
       active = false;
     };
-  }, [canManage, userId, userRole]);
+  }, [canManage, filterVisibleSchedules, userId, userRole]);
 
   // Live sync so trainer's calendar & open modal immediately reflect trainee actions
   useEffect(() => {
     if (!userId) return;
-    const unsubscribe = scheduleService.subscribe((next) => {
-      let visible = next;
-      if (userRole === 'trainer') {
-        visible = next.filter((s) => s.trainerId === userId);
-      } else if (userRole === 'trainee') {
-        visible = next.filter((s) => s.traineeId === userId);
+    const unsubscribe = scheduleService.subscribe(
+      (next) => {
+        let visible = next;
+        if (userRole === 'trainer') {
+          visible = next.filter((s) => s.trainerId === userId);
+        } else if (userRole === 'trainee') {
+          visible = next.filter((s) => matchesTraineeSchedule(s, myTraineeIdSet, userEmail));
+        }
+        const uniqueVisible = Array.from(new Map(visible.map((s) => [s.id, s])).values());
+        setSchedules(uniqueVisible);
+      },
+      (err) => {
+        notify.error('Live schedule sync interrupted', err.message);
       }
-      const uniqueVisible = Array.from(new Map(visible.map((s) => [s.id, s])).values());
-      setSchedules(uniqueVisible);
-    });
+    );
     return unsubscribe;
-  }, [userId, userRole]);
+  }, [myTraineeIdSet, userEmail, userId, userRole]);
 
   const effectiveSchedules = useMemo(
     () =>
@@ -307,13 +364,20 @@ export function SchedulePage() {
 
   const getDefaultFutureStartEnd = (targetDate: string) => {
     if (targetDate > todayIso) {
-      return { startTime: '08:00', endTime: '09:00' };
+      return { date: targetDate, startTime: '08:00', endTime: '09:00' };
     }
     const now = new Date();
-    const nextHour = Math.min(22, now.getHours() + 1);
-    const endHour = Math.min(23, nextHour + 1);
+    if (now.getHours() >= 22) {
+      return { date: addDaysIso(1), startTime: '08:00', endTime: '09:00' };
+    }
+    const nextHour = now.getHours() + 1;
+    const endHour = nextHour + 1;
     const pad = (n: number) => String(n).padStart(2, '0');
-    return { startTime: `${pad(nextHour)}:00`, endTime: `${pad(endHour)}:00` };
+    return {
+      date: targetDate,
+      startTime: `${pad(nextHour)}:00`,
+      endTime: `${pad(endHour)}:00`,
+    };
   };
 
   const openCreateModal = (presetDate?: string) => {
@@ -321,13 +385,13 @@ export function SchedulePage() {
     setSlotError(null);
     const chosenDate =
       presetDate && presetDate >= todayIso ? presetDate : todayIso;
-    const { startTime, endTime } = getDefaultFutureStartEnd(chosenDate);
+    const { date: defaultDate, startTime, endTime } = getDefaultFutureStartEnd(chosenDate);
     reset({
       traineeId: trainees[0]?.id ?? '',
       trainerId: user?.role === 'trainer' ? user.id : trainers[0]?.id ?? '',
       workoutPlanId: plans[0]?.id ?? '',
       sessionTitle: '',
-      date: chosenDate,
+      date: defaultDate,
       startTime,
       endTime,
       location: 'Studio Floor A',
@@ -451,6 +515,8 @@ export function SchedulePage() {
           ...values,
           status: 'scheduled',
           trainerId: effectiveTrainerId,
+          traineeId: trainee?.uid || trainee?.id || values.traineeId,
+          ...(trainee?.email ? { traineeEmail: trainee.email.trim().toLowerCase() } : {}),
           traineeName: trainee?.name ?? 'Trainee',
           trainerName: effectiveTrainerName,
           workoutPlanName: plan?.name ?? 'Workout Plan',

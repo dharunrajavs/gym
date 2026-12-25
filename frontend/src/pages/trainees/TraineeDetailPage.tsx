@@ -148,7 +148,7 @@ export function TraineeDetailPage() {
       const tRes = await traineeService.getById(id);
       const profile = tRes.data;
 
-      if (userRole === 'trainer' && profile.assignedTrainerId !== userId) {
+      if (userRole === 'trainer' && profile.assignedTrainerId !== userId && profile.trainerId !== userId) {
         setAccessDenied(true);
         setTrainee(null);
         return;
@@ -157,27 +157,30 @@ export function TraineeDetailPage() {
       const [wpRes, npRes, gRes, lRes, mRes, fbRes] = await Promise.all([
         workoutPlanService.list(),
         nutritionPlanService.list(),
-        fitnessGoalService.list(id),
+        fitnessGoalService.list(profile.id),
         workoutLogService.list(),
-        measurementService.list(id),
+        measurementService.list(profile.id),
         feedbackService.list(),
       ]);
 
+      const idSet = new Set<string>(
+        [profile.id, profile.uid, profile.userId, id].filter((v): v is string => Boolean(v))
+      );
       setTrainee(profile);
       setGoals(gRes.data);
       setWorkoutPlan(
         wpRes.data.find((p) => p.id === profile.currentWorkoutPlanId) ??
-          wpRes.data.find((p) => p.assignedTraineeIds.includes(profile.id)) ??
+          wpRes.data.find((p) => p.assignedTraineeIds.some((tid) => idSet.has(tid))) ??
           null
       );
       setNutritionPlan(
         npRes.data.find((p) => p.id === profile.currentNutritionPlanId) ??
-          npRes.data.find((p) => p.assignedTraineeIds.includes(profile.id)) ??
+          npRes.data.find((p) => p.assignedTraineeIds.some((tid) => idSet.has(tid))) ??
           null
       );
-      setLogs(lRes.data.filter((l) => l.traineeId === profile.id));
+      setLogs(lRes.data.filter((l) => idSet.has(l.traineeId)));
       setMeasurements(mRes.data);
-      setFeedback(fbRes.data.filter((f) => f.traineeId === profile.id));
+      setFeedback(fbRes.data.filter((f) => idSet.has(f.traineeId)));
       setIsSample(tRes.isSampleData);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load trainee profile.');
@@ -194,7 +197,7 @@ export function TraineeDetailPage() {
       .then(async (tRes) => {
         if (!active) return;
         const profile = tRes.data;
-        if (userRole === 'trainer' && profile.assignedTrainerId !== userId) {
+        if (userRole === 'trainer' && profile.assignedTrainerId !== userId && profile.trainerId !== userId) {
           setAccessDenied(true);
           setTrainee(null);
           return;
@@ -203,30 +206,33 @@ export function TraineeDetailPage() {
         const [wpRes, npRes, gRes, lRes, mRes, fbRes] = await Promise.all([
           workoutPlanService.list(),
           nutritionPlanService.list(),
-          fitnessGoalService.list(id),
+          fitnessGoalService.list(profile.id),
           workoutLogService.list(),
-          measurementService.list(id),
+          measurementService.list(profile.id),
           feedbackService.list(),
         ]);
         if (!active) return;
 
+        const idSet = new Set<string>(
+          [profile.id, profile.uid, profile.userId, id].filter((v): v is string => Boolean(v))
+        );
         setAccessDenied(false);
         setError(null);
         setTrainee(profile);
         setGoals(gRes.data);
         setWorkoutPlan(
           wpRes.data.find((p) => p.id === profile.currentWorkoutPlanId) ??
-            wpRes.data.find((p) => p.assignedTraineeIds.includes(profile.id)) ??
+            wpRes.data.find((p) => p.assignedTraineeIds.some((tid) => idSet.has(tid))) ??
             null
         );
         setNutritionPlan(
           npRes.data.find((p) => p.id === profile.currentNutritionPlanId) ??
-            npRes.data.find((p) => p.assignedTraineeIds.includes(profile.id)) ??
+            npRes.data.find((p) => p.assignedTraineeIds.some((tid) => idSet.has(tid))) ??
             null
         );
-        setLogs(lRes.data.filter((l) => l.traineeId === profile.id));
+        setLogs(lRes.data.filter((l) => idSet.has(l.traineeId)));
         setMeasurements(mRes.data);
-        setFeedback(fbRes.data.filter((f) => f.traineeId === profile.id));
+        setFeedback(fbRes.data.filter((f) => idSet.has(f.traineeId)));
         setIsSample(tRes.isSampleData);
       })
       .catch((err: unknown) => {
@@ -240,6 +246,42 @@ export function TraineeDetailPage() {
       active = false;
     };
   }, [id, isTraineeUnauthorized, userId, userRole]);
+
+  useEffect(() => {
+    if (!trainee || accessDenied || isTraineeUnauthorized) return;
+    const idSet = new Set<string>(
+      [trainee.id, trainee.uid, trainee.userId, id].filter((v): v is string => Boolean(v))
+    );
+    const unsubWp = workoutPlanService.subscribe(
+      (next) => {
+        setWorkoutPlan(
+          next.find((p) => p.id === trainee.currentWorkoutPlanId) ??
+            next.find((p) => p.assignedTraineeIds.some((tid) => idSet.has(tid))) ??
+            null
+        );
+      },
+      (err) => notify.error('Live workout plan sync interrupted', err.message)
+    );
+    const unsubNp = nutritionPlanService.subscribe(
+      (next) => {
+        setNutritionPlan(
+          next.find((p) => p.id === trainee.currentNutritionPlanId) ??
+            next.find((p) => p.assignedTraineeIds.some((tid) => idSet.has(tid))) ??
+            null
+        );
+      },
+      (err) => notify.error('Live nutrition plan sync interrupted', err.message)
+    );
+    const unsubLogs = workoutLogService.subscribe(
+      (next) => setLogs(next.filter((l) => idSet.has(l.traineeId))),
+      (err) => notify.error('Live workout log sync interrupted', err.message)
+    );
+    return () => {
+      unsubWp();
+      unsubNp();
+      unsubLogs();
+    };
+  }, [accessDenied, id, isTraineeUnauthorized, trainee]);
 
   if (isTraineeUnauthorized && user) {
     return <Navigate to={`/trainees/${user.id}`} replace />;
