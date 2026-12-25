@@ -1,0 +1,20 @@
+{
+  "trainee_id": "trainee-minimal-002",
+  "as_of_date": "2026-12-14",
+  "config": {
+    "adherence_drop_threshold_pct": 15
+  },
+  "workout_schedule": [
+    {
+      "schedule_id": "S-1",
+      "workout_date": "2026-12-12",
+      "assigned_workout": "Onboarding Session",
+      "scheduled_workout_details": "Initial movement screen",
+      "workout_status": "UNREPORTED"
+    }
+  ],
+  "workout_logs": [],
+  "fitness_goals": [],
+  "body_measurements": [],
+  "progress_feedback": []
+}

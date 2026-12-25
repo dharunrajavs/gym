@@ -1,0 +1,223 @@
+{
+  "trainee_id": "trainee-demo-001",
+  "as_of_date": "2026-12-14",
+  "analysis_end_date": "2026-12-14",
+  "config": {
+    "adherence_drop_threshold_pct": 15
+  },
+  "workout_schedule": [
+    {
+      "schedule_id": "S-01",
+      "workout_date": "2026-11-17",
+      "assigned_workout": "Full Body Strength A",
+      "scheduled_workout_details": "Compound lifts + core",
+      "workout_status": "COMPLETED"
+    },
+    {
+      "schedule_id": "S-02",
+      "workout_date": "2026-11-19",
+      "assigned_workout": "Zone 2 Conditioning",
+      "scheduled_workout_details": "40 min steady aerobic",
+      "workout_status": "COMPLETED"
+    },
+    {
+      "schedule_id": "S-03",
+      "workout_date": "2026-11-22",
+      "assigned_workout": "Lower Body Strength",
+      "scheduled_workout_details": "Squat and hinge progression",
+      "workout_status": "COMPLETED"
+    },
+    {
+      "schedule_id": "S-04",
+      "workout_date": "2026-11-25",
+      "assigned_workout": "Upper Body Hypertrophy",
+      "scheduled_workout_details": "Push/pull supersets",
+      "workout_status": "COMPLETED"
+    },
+    {
+      "schedule_id": "S-05",
+      "workout_date": "2026-11-28",
+      "assigned_workout": "Mobility & Intervals",
+      "scheduled_workout_details": "30 min tempo intervals",
+      "workout_status": "EXCUSED"
+    },
+    {
+      "schedule_id": "S-06",
+      "workout_date": "2026-12-02",
+      "assigned_workout": "Full Body Strength B",
+      "scheduled_workout_details": "Deadlift focus",
+      "workout_status": "COMPLETED"
+    },
+    {
+      "schedule_id": "S-07",
+      "workout_date": "2026-12-05",
+      "assigned_workout": "Zone 2 Conditioning",
+      "scheduled_workout_details": "45 min bike",
+      "workout_status": "MISSED"
+    },
+    {
+      "schedule_id": "S-08",
+      "workout_date": "2026-12-08",
+      "assigned_workout": "Upper Body Strength",
+      "scheduled_workout_details": "Bench and row focus",
+      "workout_status": "MISSED"
+    },
+    {
+      "schedule_id": "S-09",
+      "workout_date": "2026-12-11",
+      "assigned_workout": "Lower Body Strength",
+      "scheduled_workout_details": "Unilateral strength work",
+      "workout_status": "UNREPORTED"
+    },
+    {
+      "schedule_id": "S-10",
+      "workout_date": "2026-12-13",
+      "assigned_workout": "Active Recovery",
+      "scheduled_workout_details": "Light walk and stretching",
+      "workout_status": "CANCELLED"
+    },
+    {
+      "schedule_id": "S-11",
+      "workout_date": "2026-12-20",
+      "assigned_workout": "Future Strength Session",
+      "scheduled_workout_details": "Scheduled after as_of_date",
+      "workout_status": "UNREPORTED"
+    }
+  ],
+  "workout_logs": [
+    {
+      "workout_log_id": "L-01",
+      "schedule_id": "S-01",
+      "log_date": "2026-11-17",
+      "completion_status": "COMPLETED",
+      "workout_duration": 55
+    },
+    {
+      "workout_log_id": "L-01-DUP",
+      "schedule_id": "S-01",
+      "log_date": "2026-11-17",
+      "completion_status": "COMPLETED",
+      "workout_duration": 58
+    },
+    {
+      "workout_log_id": "L-02",
+      "schedule_id": "S-02",
+      "log_date": "2026-11-19",
+      "completion_status": "COMPLETED",
+      "workout_duration": 42
+    },
+    {
+      "workout_log_id": "L-03",
+      "schedule_id": "S-03",
+      "log_date": "2026-11-22",
+      "completion_status": "COMPLETED",
+      "workout_duration": 60
+    },
+    {
+      "workout_log_id": "L-04",
+      "schedule_id": "S-04",
+      "log_date": "2026-11-25",
+      "completion_status": "COMPLETED",
+      "workout_duration": 50
+    },
+    {
+      "workout_log_id": "L-06",
+      "schedule_id": "S-06",
+      "log_date": "2026-12-02",
+      "completion_status": "COMPLETED",
+      "workout_duration": 52
+    },
+    {
+      "workout_log_id": "L-07",
+      "schedule_id": "S-07",
+      "log_date": "2026-12-05",
+      "completion_status": "MISSED",
+      "workout_duration": 0
+    },
+    {
+      "workout_log_id": "L-08",
+      "schedule_id": "S-08",
+      "log_date": "2026-12-08",
+      "completion_status": "MISSED",
+      "workout_duration": 0
+    }
+  ],
+  "fitness_goals": [
+    {
+      "goal_id": "G-WEIGHT",
+      "goal_type": "weight",
+      "starting_value": 84.0,
+      "target_value": 76.0,
+      "current_value": 81.2,
+      "goal_direction": "DECREASE",
+      "start_date": "2026-11-17",
+      "target_date": "2027-02-15"
+    },
+    {
+      "goal_id": "G-WAIST",
+      "goal_type": "waist",
+      "starting_value": 92.0,
+      "target_value": 86.0,
+      "current_value": 91.95,
+      "goal_direction": "DECREASE",
+      "start_date": "2026-11-17",
+      "target_date": "2027-02-15"
+    }
+  ],
+  "body_measurements": [
+    {
+      "measurement_type": "weight",
+      "measurement_value": 84.0,
+      "measurement_date": "2026-11-17"
+    },
+    {
+      "measurement_type": "weight",
+      "measurement_value": 82.9,
+      "measurement_date": "2026-11-24"
+    },
+    {
+      "measurement_type": "weight",
+      "measurement_value": 82.0,
+      "measurement_date": "2026-12-01"
+    },
+    {
+      "measurement_type": "weight",
+      "measurement_value": 81.2,
+      "measurement_date": "2026-12-08"
+    },
+    {
+      "measurement_type": "weight",
+      "measurement_value": 999.0,
+      "measurement_date": "2026-12-10"
+    },
+    {
+      "measurement_type": "waist",
+      "measurement_value": 92.0,
+      "measurement_date": "2026-11-17"
+    },
+    {
+      "measurement_type": "waist",
+      "measurement_value": 91.9,
+      "measurement_date": "2026-11-30"
+    },
+    {
+      "measurement_type": "waist",
+      "measurement_value": 91.95,
+      "measurement_date": "2026-12-12"
+    }
+  ],
+  "progress_feedback": [
+    {
+      "feedback_date": "2026-11-26",
+      "progress_comments": "Energy felt strong throughout week two.",
+      "workout_difficulty": "Moderate",
+      "trainee_feedback": "Enjoying the upper body progression."
+    },
+    {
+      "feedback_date": "2026-12-09",
+      "progress_comments": "Busy work travel disrupted routine this week.",
+      "workout_difficulty": "Hard",
+      "trainee_feedback": "Need help adjusting mid-week sessions."
+    }
+  ]
+}
