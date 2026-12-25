@@ -175,7 +175,7 @@ service cloud.firestore {
             && (request.resource.data.approvalStatus in ['draft', 'pending_review']
                 || (unchanged('approvalStatus')
                     && request.resource.data.diff(resource.data).affectedKeys()
-                       .hasOnly(['notes', 'version', 'versionHistory', 'updatedAt', 'updatedBy'])))
+                       .hasOnly(['assignedTraineeIds', 'notes', 'version', 'versionHistory', 'updatedAt', 'updatedBy'])))
             && unchanged('approvedBy')
             && unchanged('approvedAt'));
 
@@ -207,7 +207,10 @@ service cloud.firestore {
         || isNutritionProfessional()
         || (isTrainer()
             && resource.data.createdById == request.auth.uid
-            && request.resource.data.approvalStatus in ['draft', 'pending_review']
+            && (request.resource.data.approvalStatus in ['draft', 'pending_review']
+                || (unchanged('approvalStatus')
+                    && request.resource.data.diff(resource.data).affectedKeys()
+                       .hasOnly(['assignedTraineeIds', 'nutritionNotes', 'meals', 'updatedAt', 'updatedBy'])))
             && unchanged('approvedByProfessional')
             && unchanged('approvedAt'));
 

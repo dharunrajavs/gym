@@ -38,6 +38,8 @@ export interface UserPreferences {
 
 export interface User {
   id: string;
+  uid?: string;
+  userId?: string;
   name: string;
   email: string;
   role: UserRole;
@@ -100,6 +102,7 @@ export interface Trainee extends User {
   fitnessGoal: FitnessGoalType;
   goalSummary?: string;
   assignedTrainerId: string;
+  trainerId?: string;
   assignedTrainerName?: string;
   startDate: string;
   currentWorkoutPlanId?: string;
@@ -207,6 +210,7 @@ export interface MealLog {
 export interface WorkoutSchedule {
   id: string;
   traineeId: string;
+  traineeEmail?: string;
   traineeName: string;
   trainerId: string;
   trainerName: string;

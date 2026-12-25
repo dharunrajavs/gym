@@ -19,6 +19,18 @@ export function getLocalTimeZone(): string {
   }
 }
 
+export function matchesTraineeSchedule(
+  schedule: Pick<WorkoutSchedule, 'traineeId' | 'traineeEmail'>,
+  traineeIdSet: ReadonlySet<string>,
+  traineeEmail?: string
+): boolean {
+  if (traineeIdSet.has(schedule.traineeId)) return true;
+  const normalized = traineeEmail?.trim().toLowerCase() ?? '';
+  return Boolean(
+    normalized && schedule.traineeEmail?.trim().toLowerCase() === normalized
+  );
+}
+
 export function parseLocalDateTimeMs(dateStr: string, timeStr: string): number {
   const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr.trim());
   const timeMatch = /^(\d{2}):(\d{2})$/.exec(timeStr.trim());

@@ -104,8 +104,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const demoLogin = useCallback(
-    async (role: UserRole): Promise<AuthSession> => {
-      const result = await authService.demoLogin(role);
+    async (role: UserRole, specificUserId?: string): Promise<AuthSession> => {
+      const result = await authService.demoLogin(role, specificUserId);
       persistMockSession(result.data, true);
       return result.data;
     },

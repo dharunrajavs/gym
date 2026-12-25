@@ -141,7 +141,33 @@ export function NutritionPlansPage() {
   const { fields } = useFieldArray({ control, name: 'meals' });
 
   const userId = user?.id;
+  const userEmail = user?.email?.trim().toLowerCase() ?? '';
   const userRole = user?.role;
+
+  const filterVisiblePlans = useCallback(
+    (loadedPlans: NutritionPlan[], loadedTrainees: Trainee[]) => {
+      if (userRole !== 'trainee' || !userId) return loadedPlans;
+      const matchedProfile = loadedTrainees.find(
+        (t) =>
+          t.id === userId ||
+          t.uid === userId ||
+          t.userId === userId ||
+          (userEmail && t.email.trim().toLowerCase() === userEmail)
+      );
+      const ids = new Set<string>(
+        [userId, matchedProfile?.id, matchedProfile?.uid, matchedProfile?.userId].filter(
+          (v): v is string => Boolean(v)
+        )
+      );
+      return loadedPlans.filter(
+        (p) =>
+          p.id === matchedProfile?.currentNutritionPlanId ||
+          p.assignedTraineeIds.some((id) => ids.has(id)) ||
+          p.approvalStatus === 'approved'
+      );
+    },
+    [userEmail, userId, userRole]
+  );
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -151,13 +177,7 @@ export function NutritionPlansPage() {
         nutritionPlanService.list(),
         traineeService.list(),
       ]);
-      const visible =
-        userRole === 'trainee' && userId
-          ? npRes.data.filter(
-              (p) => p.assignedTraineeIds.includes(userId) || p.approvalStatus === 'approved'
-            )
-          : npRes.data;
-      setPlans(visible);
+      setPlans(filterVisiblePlans(npRes.data, tRes.data));
       setTrainees(tRes.data);
       setIsSample(npRes.isSampleData);
     } catch (err) {
@@ -165,20 +185,14 @@ export function NutritionPlansPage() {
     } finally {
       setLoading(false);
     }
-  }, [userId, userRole]);
+  }, [filterVisiblePlans]);
 
   useEffect(() => {
     let active = true;
     Promise.all([nutritionPlanService.list(), traineeService.list()])
       .then(([npRes, tRes]) => {
         if (!active) return;
-        const visible =
-          userRole === 'trainee' && userId
-            ? npRes.data.filter(
-                (p) => p.assignedTraineeIds.includes(userId) || p.approvalStatus === 'approved'
-              )
-            : npRes.data;
-        setPlans(visible);
+        setPlans(filterVisiblePlans(npRes.data, tRes.data));
         setTrainees(tRes.data);
         setIsSample(npRes.isSampleData);
         setError(null);
@@ -193,7 +207,19 @@ export function NutritionPlansPage() {
     return () => {
       active = false;
     };
-  }, [userId, userRole]);
+  }, [filterVisiblePlans]);
+
+  useEffect(() => {
+    if (!userId) return;
+    return nutritionPlanService.subscribe(
+      (next) => {
+        setPlans(filterVisiblePlans(next, trainees));
+      },
+      (err) => {
+        notify.error('Live nutrition plan sync interrupted', err.message);
+      }
+    );
+  }, [filterVisiblePlans, trainees, userId]);
 
   const filteredPlans = useMemo(() => {
     const q = search.trim().toLowerCase();

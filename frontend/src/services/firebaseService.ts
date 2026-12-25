@@ -62,6 +62,8 @@ import {
   calculateBmi,
   formatTimeRange12Hour,
   generateTemporaryPassword,
+  getTodayIso,
+  normalizePhoneNumber,
 } from '../utils/formatters';
 import {
   resolveEffectiveScheduleStatus,
@@ -219,17 +221,20 @@ async function ensureGoogleUserProfile(fbUser: FirebaseUser): Promise<void> {
     if (userSnap.exists()) return;
 
     const now = new Date().toISOString();
-    const todayIso = now.slice(0, 10);
+    const todayIso = getTodayIso();
     const displayName =
       fbUser.displayName?.trim() || fbUser.email?.split('@')[0] || 'New Trainee';
-    const email = fbUser.email?.trim() || '';
+    const email = (fbUser.email ?? '').trim().toLowerCase();
+    const normalizedPhone = fbUser.phoneNumber ? normalizePhoneNumber(fbUser.phoneNumber) : '';
 
     const batch = writeBatch(db);
     batch.set(userRef, {
       id: fbUser.uid,
+      uid: fbUser.uid,
+      userId: fbUser.uid,
       name: displayName,
       email,
-      phone: fbUser.phoneNumber ?? '',
+      phone: normalizedPhone,
       ...(fbUser.photoURL ? { avatarUrl: fbUser.photoURL } : {}),
       role: 'trainee',
       status: 'active',
@@ -241,9 +246,11 @@ async function ensureGoogleUserProfile(fbUser: FirebaseUser): Promise<void> {
 
     const traineeDoc: Trainee = {
       id: fbUser.uid,
+      uid: fbUser.uid,
+      userId: fbUser.uid,
       name: displayName,
       email,
-      phone: fbUser.phoneNumber ?? '',
+      phone: normalizedPhone,
       ...(fbUser.photoURL ? { avatarUrl: fbUser.photoURL } : {}),
       role: 'trainee',
       status: 'active',
@@ -255,6 +262,7 @@ async function ensureGoogleUserProfile(fbUser: FirebaseUser): Promise<void> {
       fitnessGoal: 'general_fitness',
       goalSummary: 'Signed in via Google — ready for coach assignment and initial metrics.',
       assignedTrainerId: '',
+      trainerId: '',
       assignedTrainerName: 'Unassigned — Pending Coach Assignment',
       startDate: todayIso,
       createdAt: now,
@@ -502,9 +510,14 @@ export const firebaseTraineeService = {
       const trainerSnap = input.assignedTrainerId
         ? await getDoc(doc(db, 'trainerProfiles', input.assignedTrainerId))
         : null;
+      if (input.assignedTrainerId && !trainerSnap?.exists()) {
+        throw new Error('Selected trainer profile was not found in Firestore.');
+      }
       const trainerName = trainerSnap?.exists()
         ? ((trainerSnap.data() as Trainer).name ?? 'Assigned Coach')
         : 'Unassigned';
+      const normalizedEmail = input.email.trim().toLowerCase();
+      const normalizedPhone = input.phone ? normalizePhoneNumber(input.phone) : '';
       const tempPassword = input.password || generateTemporaryPassword();
 
       if (USE_CLOUD_FUNCTIONS) {
@@ -515,6 +528,9 @@ export const firebaseTraineeService = {
         );
         const result = await provision({
           ...input,
+          email: normalizedEmail,
+          phone: normalizedPhone,
+          trainerId: input.assignedTrainerId,
           password: tempPassword,
           role: 'trainee',
           assignedTrainerName: trainerName,
@@ -527,15 +543,17 @@ export const firebaseTraineeService = {
         throw new Error('Only administrators can provision trainee accounts.');
       }
 
-      const uid = await provisionFirebaseAuthAccount(input.email, tempPassword, input.name);
+      const uid = await provisionFirebaseAuthAccount(normalizedEmail, tempPassword, input.name);
       const now = new Date().toISOString();
       const batch = writeBatch(db);
 
       batch.set(doc(db, 'users', uid), {
         id: uid,
-        name: input.name,
-        email: input.email.trim(),
-        phone: input.phone ?? '',
+        uid,
+        userId: uid,
+        name: input.name.trim(),
+        email: normalizedEmail,
+        phone: normalizedPhone,
         role: 'trainee',
         status: 'active',
         createdAt: now,
@@ -546,9 +564,11 @@ export const firebaseTraineeService = {
 
       const traineeDoc: Trainee = {
         id: uid,
-        name: input.name,
-        email: input.email.trim(),
-        phone: input.phone ?? '',
+        uid,
+        userId: uid,
+        name: input.name.trim(),
+        email: normalizedEmail,
+        phone: normalizedPhone,
         role: 'trainee',
         status: 'active',
         dateOfBirth: input.dateOfBirth,
@@ -560,6 +580,7 @@ export const firebaseTraineeService = {
         fitnessGoal: input.fitnessGoal,
         goalSummary: input.goalSummary ?? '',
         assignedTrainerId: input.assignedTrainerId,
+        trainerId: input.assignedTrainerId,
         assignedTrainerName: trainerName,
         startDate: input.startDate,
         createdAt: now,
@@ -607,13 +628,20 @@ export const firebaseTraineeService = {
       const now = new Date().toISOString();
       const nextUpdates: Record<string, unknown> = {
         ...updates,
+        ...(updates.email !== undefined ? { email: updates.email.trim().toLowerCase() } : {}),
+        ...(updates.phone !== undefined
+          ? { phone: updates.phone ? normalizePhoneNumber(updates.phone) : '' }
+          : {}),
         updatedAt: now,
         ...(actorUid ? { updatedBy: actorUid } : {}),
       };
 
-      if (updates.assignedTrainerId) {
-        const trainerSnap = await getDoc(doc(db, 'trainerProfiles', updates.assignedTrainerId));
+      const nextTrainerId = updates.assignedTrainerId ?? updates.trainerId;
+      if (nextTrainerId) {
+        const trainerSnap = await getDoc(doc(db, 'trainerProfiles', nextTrainerId));
         if (trainerSnap.exists()) {
+          nextUpdates.assignedTrainerId = nextTrainerId;
+          nextUpdates.trainerId = nextTrainerId;
           nextUpdates.assignedTrainerName = (trainerSnap.data() as Trainer).name;
         }
       }
@@ -889,6 +917,33 @@ export const firebaseWorkoutPlanService = {
     }
   },
 
+  subscribe(
+    role: UserRole | undefined,
+    uid: string | undefined,
+    onData: (plans: WorkoutPlan[]) => void,
+    onError?: (err: Error) => void
+  ): () => void {
+    const db = getFirebaseDb();
+    const constraints: QueryConstraint[] = [];
+    if (role === 'trainee' && uid) {
+      constraints.push(where('assignedTraineeIds', 'array-contains', uid));
+    }
+    const q = query(collection(db, 'workoutPlans'), ...constraints, limit(100));
+    return onSnapshot(
+      q,
+      (snap) => {
+        const items = snap.docs.map((d) => ({
+          ...(d.data() as WorkoutPlan),
+          id: d.id,
+        }));
+        onData(items);
+      },
+      (err) => {
+        onError?.(formatFirebaseError(err, 'Failed to sync workout plans.'));
+      }
+    );
+  },
+
   async create(
     input: Omit<WorkoutPlan, 'id' | 'version' | 'versionHistory' | 'isActive'>,
     actorUid?: string
@@ -992,21 +1047,31 @@ export const firebaseWorkoutPlanService = {
       const existing = planSnap.data() as WorkoutPlan;
       const prevAssigned = existing.assignedTraineeIds ?? [];
 
+      const uniqueTraineeIds = Array.from(new Set(traineeIds.filter(Boolean)));
+      const canonicalIds: string[] = [];
+      for (const tid of uniqueTraineeIds) {
+        const traineeSnap = await getDoc(doc(db, 'traineeProfiles', tid));
+        if (!traineeSnap.exists()) {
+          throw new Error(`Trainee profile "${tid}" was not found in Firestore.`);
+        }
+        canonicalIds.push(traineeSnap.id);
+      }
+
       const batch = writeBatch(db);
       const now = new Date().toISOString();
       batch.update(planRef, {
-        assignedTraineeIds: traineeIds,
+        assignedTraineeIds: canonicalIds,
         updatedAt: now,
       });
 
-      for (const tid of traineeIds) {
+      for (const tid of canonicalIds) {
         batch.update(doc(db, 'traineeProfiles', tid), {
           currentWorkoutPlanId: planId,
           updatedAt: now,
         });
       }
       for (const oldTid of prevAssigned) {
-        if (!traineeIds.includes(oldTid)) {
+        if (!canonicalIds.includes(oldTid)) {
           batch.update(doc(db, 'traineeProfiles', oldTid), {
             currentWorkoutPlanId: null,
             updatedAt: now,
@@ -1014,8 +1079,24 @@ export const firebaseWorkoutPlanService = {
         }
       }
 
+      for (const tid of canonicalIds) {
+        if (!prevAssigned.includes(tid)) {
+          const notifRef = doc(collection(db, 'notifications'));
+          batch.set(notifRef, {
+            id: notifRef.id,
+            userId: tid,
+            title: 'Workout plan assigned',
+            message: `You were assigned "${existing.name}".`,
+            type: 'info',
+            isRead: false,
+            createdAt: now,
+            link: '/trainee/workouts',
+          });
+        }
+      }
+
       await batch.commit();
-      return { ...existing, assignedTraineeIds: traineeIds, updatedAt: now };
+      return { ...existing, assignedTraineeIds: canonicalIds, updatedAt: now };
     } catch (err) {
       throw formatFirebaseError(err, 'Unable to assign workout plan.');
     }
@@ -1130,6 +1211,33 @@ export const firebaseNutritionPlanService = {
     }
   },
 
+  subscribe(
+    role: UserRole | undefined,
+    uid: string | undefined,
+    onData: (plans: NutritionPlan[]) => void,
+    onError?: (err: Error) => void
+  ): () => void {
+    const db = getFirebaseDb();
+    const constraints: QueryConstraint[] = [];
+    if (role === 'trainee' && uid) {
+      constraints.push(where('assignedTraineeIds', 'array-contains', uid));
+    }
+    const q = query(collection(db, 'nutritionPlans'), ...constraints, limit(100));
+    return onSnapshot(
+      q,
+      (snap) => {
+        const items = snap.docs.map((d) => ({
+          ...(d.data() as NutritionPlan),
+          id: d.id,
+        }));
+        onData(items);
+      },
+      (err) => {
+        onError?.(formatFirebaseError(err, 'Failed to sync nutrition plans.'));
+      }
+    );
+  },
+
   async create(
     input: Omit<NutritionPlan, 'id' | 'updatedAt'>,
     actorUid?: string
@@ -1181,21 +1289,44 @@ export const firebaseNutritionPlanService = {
       const existing = snap.data() as NutritionPlan;
       const prevAssigned = existing.assignedTraineeIds ?? [];
 
+      const uniqueTraineeIds = Array.from(new Set(traineeIds.filter(Boolean)));
+      const canonicalIds: string[] = [];
+      for (const tid of uniqueTraineeIds) {
+        const traineeSnap = await getDoc(doc(db, 'traineeProfiles', tid));
+        if (!traineeSnap.exists()) {
+          throw new Error(`Trainee profile "${tid}" was not found in Firestore.`);
+        }
+        canonicalIds.push(traineeSnap.id);
+      }
+
       const batch = writeBatch(db);
       const now = new Date().toISOString();
       batch.update(planRef, {
-        assignedTraineeIds: traineeIds,
+        assignedTraineeIds: canonicalIds,
         updatedAt: now,
       });
 
-      for (const tid of traineeIds) {
+      for (const tid of canonicalIds) {
         batch.update(doc(db, 'traineeProfiles', tid), {
           currentNutritionPlanId: planId,
           updatedAt: now,
         });
+        if (!prevAssigned.includes(tid)) {
+          const notifRef = doc(collection(db, 'notifications'));
+          batch.set(notifRef, {
+            id: notifRef.id,
+            userId: tid,
+            title: 'Nutrition plan assigned',
+            message: `You were assigned "${existing.name}".`,
+            type: 'info',
+            isRead: false,
+            createdAt: now,
+            link: '/trainee/nutrition',
+          });
+        }
       }
       for (const oldTid of prevAssigned) {
-        if (!traineeIds.includes(oldTid)) {
+        if (!canonicalIds.includes(oldTid)) {
           batch.update(doc(db, 'traineeProfiles', oldTid), {
             currentNutritionPlanId: null,
             updatedAt: now,
@@ -1204,7 +1335,7 @@ export const firebaseNutritionPlanService = {
       }
 
       await batch.commit();
-      return { ...existing, assignedTraineeIds: traineeIds, updatedAt: now };
+      return { ...existing, assignedTraineeIds: canonicalIds, updatedAt: now };
     } catch (err) {
       throw formatFirebaseError(err, 'Unable to assign nutrition plan.');
     }
@@ -1318,9 +1449,11 @@ export const firebaseScheduleService = {
       } else if (role === 'trainee' && uid) {
         constraints.push(where('traineeId', '==', uid));
       }
-      constraints.push(orderBy('date', 'asc'));
+      // Sort client-side to avoid requiring composite index (traineeId/trainerId + date) on fresh deployments.
       const res = await fetchCollection<WorkoutSchedule>('workoutSchedules', constraints, 150);
-      return res.items;
+      return [...res.items].sort((a, b) =>
+        `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`)
+      );
     } catch (err) {
       throw formatFirebaseError(err, 'Failed to fetch workout schedules.');
     }
@@ -1339,15 +1472,19 @@ export const firebaseScheduleService = {
     } else if (role === 'trainee' && uid) {
       constraints.push(where('traineeId', '==', uid));
     }
-    constraints.push(orderBy('date', 'asc'));
+    // Sort client-side to stay resilient if composite indexes are still building or undeployed.
     const q = query(collection(db, 'workoutSchedules'), ...constraints, limit(150));
     return onSnapshot(
       q,
       (snap) => {
-        const items = snap.docs.map((d) => ({
-          ...(d.data() as WorkoutSchedule),
-          id: d.id,
-        }));
+        const items = snap.docs
+          .map((d) => ({
+            ...(d.data() as WorkoutSchedule),
+            id: d.id,
+          }))
+          .sort((a, b) =>
+            `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`)
+          );
         onData(items);
       },
       (err) => {
@@ -1392,11 +1529,24 @@ export const firebaseScheduleService = {
       const actor = await resolveCurrentFirebaseUser();
       const uid = actorUid ?? actor?.user.id;
       const actorRole = actor?.user.role ?? 'trainer';
+      const traineeSnap = input.traineeId
+        ? await getDoc(doc(db, 'traineeProfiles', input.traineeId))
+        : null;
+      const traineeProfile = traineeSnap?.exists()
+        ? (traineeSnap.data() as Trainee)
+        : undefined;
+      const canonicalTraineeId = traineeProfile?.uid || traineeSnap?.id || input.traineeId;
+      const normalizedTraineeEmail =
+        traineeProfile?.email?.trim().toLowerCase() ??
+        input.traineeEmail?.trim().toLowerCase();
       const ref = doc(collection(db, 'workoutSchedules'));
       const now = new Date().toISOString();
       const payload: WorkoutSchedule = stripUndefinedDeep({
         ...input,
         id: ref.id,
+        traineeId: canonicalTraineeId,
+        ...(normalizedTraineeEmail ? { traineeEmail: normalizedTraineeEmail } : {}),
+        traineeName: traineeProfile?.name ?? input.traineeName,
         startAtMs: slot.startAtMs,
         endAtMs: slot.endAtMs,
         timeZone: slot.timeZone,
@@ -1410,6 +1560,19 @@ export const firebaseScheduleService = {
 
       const batch = writeBatch(db);
       batch.set(ref, payload);
+      if (canonicalTraineeId) {
+        const notifRef = doc(collection(db, 'notifications'));
+        batch.set(notifRef, {
+          id: notifRef.id,
+          userId: canonicalTraineeId,
+          title: 'New workout scheduled',
+          message: `${input.trainerName} scheduled "${input.sessionTitle}" on ${input.date} (${formatTimeRange12Hour(input.startTime, input.endTime)}).`,
+          type: 'info',
+          isRead: false,
+          createdAt: now,
+          link: '/schedule',
+        });
+      }
       if (uid && (actorRole === 'admin' || actorRole === 'trainer')) {
         const auditRef = doc(collection(db, 'auditLogs'));
         batch.set(auditRef, {
@@ -1420,7 +1583,7 @@ export const firebaseScheduleService = {
           targetCollection: 'workoutSchedules',
           targetId: ref.id,
           summary: `Scheduled "${input.sessionTitle}" on ${input.date} (${formatTimeRange12Hour(input.startTime, input.endTime)} ${slot.timeZone}).`,
-          metadata: { traineeId: input.traineeId, trainerId: input.trainerId },
+          metadata: { traineeId: canonicalTraineeId, trainerId: input.trainerId },
           createdAt: now,
         });
       }
@@ -1961,12 +2124,43 @@ export const firebaseWorkoutLogService = {
       } else if (role === 'trainee' && uid) {
         constraints.push(where('traineeId', '==', uid));
       }
-      constraints.push(orderBy('workoutDate', 'desc'));
+      // Sort client-side to avoid hard composite-index dependency on fresh deployments.
       const res = await fetchCollection<WorkoutLog>('workoutLogs', constraints, 100);
-      return res.items;
+      return [...res.items].sort((a, b) => b.workoutDate.localeCompare(a.workoutDate));
     } catch (err) {
       throw formatFirebaseError(err, 'Failed to fetch workout logs.');
     }
+  },
+
+  subscribe(
+    role: UserRole | undefined,
+    uid: string | undefined,
+    onData: (logs: WorkoutLog[]) => void,
+    onError?: (err: Error) => void
+  ): () => void {
+    const db = getFirebaseDb();
+    const constraints: QueryConstraint[] = [];
+    if (role === 'trainer' && uid) {
+      constraints.push(where('trainerId', '==', uid));
+    } else if (role === 'trainee' && uid) {
+      constraints.push(where('traineeId', '==', uid));
+    }
+    const q = query(collection(db, 'workoutLogs'), ...constraints, limit(100));
+    return onSnapshot(
+      q,
+      (snap) => {
+        const items = snap.docs
+          .map((d) => ({
+            ...(d.data() as WorkoutLog),
+            id: d.id,
+          }))
+          .sort((a, b) => b.workoutDate.localeCompare(a.workoutDate));
+        onData(items);
+      },
+      (err) => {
+        onError?.(formatFirebaseError(err, 'Failed to sync workout logs.'));
+      }
+    );
   },
 
   async create(input: Omit<WorkoutLog, 'id' | 'updatedAt'>, actorUid?: string): Promise<WorkoutLog> {
@@ -2029,31 +2223,62 @@ export const firebaseMealLogService = {
       if (traineeId) {
         const res = await fetchCollection<MealLog>(
           'mealLogs',
-          [where('traineeId', '==', traineeId), orderBy('mealDate', 'desc')],
+          [where('traineeId', '==', traineeId)],
           100
         );
-        return res.items;
+        return [...res.items].sort((a, b) => b.mealDate.localeCompare(a.mealDate));
       }
       if (allowedTraineeIds) {
         if (allowedTraineeIds.length === 0) return [];
         const batches = await Promise.all(
           allowedTraineeIds.map((tid) =>
-            fetchCollection<MealLog>(
-              'mealLogs',
-              [where('traineeId', '==', tid), orderBy('mealDate', 'desc')],
-              50
-            )
+            fetchCollection<MealLog>('mealLogs', [where('traineeId', '==', tid)], 50)
           )
         );
         return batches
           .flatMap((b) => b.items)
           .sort((a, b) => b.mealDate.localeCompare(a.mealDate));
       }
-      const res = await fetchCollection<MealLog>('mealLogs', [orderBy('mealDate', 'desc')], 100);
-      return res.items;
+      const res = await fetchCollection<MealLog>('mealLogs', [], 100);
+      return [...res.items].sort((a, b) => b.mealDate.localeCompare(a.mealDate));
     } catch (err) {
       throw formatFirebaseError(err, 'Failed to fetch meal logs.');
     }
+  },
+
+  subscribe(
+    role: UserRole | undefined,
+    uid: string | undefined,
+    onData: (logs: MealLog[]) => void,
+    onError?: (err: Error) => void,
+    allowedTraineeIds?: string[]
+  ): () => void {
+    const db = getFirebaseDb();
+    if (role === 'trainer' && (!allowedTraineeIds || allowedTraineeIds.length === 0)) {
+      return () => {};
+    }
+    const constraints: QueryConstraint[] = [];
+    if (role === 'trainee' && uid) {
+      constraints.push(where('traineeId', '==', uid));
+    } else if (role === 'trainer' && allowedTraineeIds && allowedTraineeIds.length > 0) {
+      constraints.push(where('traineeId', 'in', allowedTraineeIds.slice(0, 30)));
+    }
+    const q = query(collection(db, 'mealLogs'), ...constraints, limit(100));
+    return onSnapshot(
+      q,
+      (snap) => {
+        const items = snap.docs
+          .map((d) => ({
+            ...(d.data() as MealLog),
+            id: d.id,
+          }))
+          .sort((a, b) => b.mealDate.localeCompare(a.mealDate));
+        onData(items);
+      },
+      (err) => {
+        onError?.(formatFirebaseError(err, 'Failed to sync meal logs.'));
+      }
+    );
   },
 
   async create(

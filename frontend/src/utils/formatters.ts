@@ -173,3 +173,82 @@ export function generateTemporaryPassword(length = 12): string {
   crypto.getRandomValues(bytes);
   return `PT-${Array.from(bytes, (b) => chars[b % chars.length]).join('')}`;
 }
+
+export const LOCAL_PHONE_DIGIT_LIMIT = 10;
+export const E164_PHONE_DIGIT_LIMIT = 15;
+
+/**
+ * Sanitizes phone input during typing or paste:
+ * - Allows an optional single leading '+' for international E.164 numbers
+ * - Keeps digits, spaces, '-', '(', ')'
+ * - Caps digits strictly to 10 (local) or 15 (international with leading '+')
+ */
+export function sanitizePhoneInput(raw: string): string {
+  const trimmedStart = raw.replace(/^\s+/, '');
+  const hasLeadingPlus = trimmedStart.startsWith('+');
+  const maxDigits = hasLeadingPlus ? E164_PHONE_DIGIT_LIMIT : LOCAL_PHONE_DIGIT_LIMIT;
+
+  let digitCount = 0;
+  let openParens = 0;
+  let result = hasLeadingPlus ? '+' : '';
+
+  for (let i = hasLeadingPlus ? 1 : 0; i < trimmedStart.length; i += 1) {
+    const ch = trimmedStart[i];
+    if (ch >= '0' && ch <= '9') {
+      if (digitCount >= maxDigits) continue;
+      result += ch;
+      digitCount += 1;
+    } else if (ch === ' ' || ch === '-' || ch === '(' || ch === ')') {
+      // Avoid leading punctuation right after '+' or empty string, duplicate spaces, or unmatched ')'.
+      if (result.length === 0 || (hasLeadingPlus && result === '+')) continue;
+      if (ch === ' ' && result.endsWith(' ')) continue;
+      if (ch === ')') {
+        if (openParens === 0) continue;
+        openParens -= 1;
+      } else if (ch === '(') {
+        openParens += 1;
+      }
+      result += ch;
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Returns a normalized persistence string:
+ * - '+<digits>' for international E.164 numbers
+ * - '<digits>' for local 10-digit numbers
+ */
+export function normalizePhoneNumber(raw: string): string {
+  const sanitized = sanitizePhoneInput(raw);
+  const digits = sanitized.replace(/\D/g, '');
+  if (!digits) return '';
+  return sanitized.startsWith('+') ? `+${digits}` : digits;
+}
+
+/**
+ * Returns an inline error message if invalid, or null when valid.
+ */
+export function validatePhoneNumber(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return 'Phone number is required.';
+  if (/[^0-9+\-\s()]/.test(trimmed)) {
+    return 'Only digits, spaces, parentheses, hyphens, and an optional leading + are allowed.';
+  }
+  const plusCount = (trimmed.match(/\+/g) ?? []).length;
+  if (plusCount > 1 || (plusCount === 1 && !trimmed.startsWith('+'))) {
+    return 'The + prefix is only allowed at the start of an international number.';
+  }
+  const digits = trimmed.replace(/\D/g, '');
+  if (trimmed.startsWith('+')) {
+    if (digits.length < 10 || digits.length > E164_PHONE_DIGIT_LIMIT) {
+      return 'International numbers must include 10 to 15 digits after +.';
+    }
+    return null;
+  }
+  if (digits.length !== LOCAL_PHONE_DIGIT_LIMIT) {
+    return 'Local phone numbers must be exactly 10 digits (or start with + for international).';
+  }
+  return null;
+}

@@ -9,7 +9,7 @@ export interface AuthContextValue {
   authInitializing: boolean;
   login: (email: string, password: string, rememberMe: boolean) => Promise<AuthSession>;
   loginWithGoogle: (rememberMe: boolean, roleHint?: UserRole) => Promise<AuthSession>;
-  demoLogin: (role: UserRole) => Promise<AuthSession>;
+  demoLogin: (role: UserRole, specificUserId?: string) => Promise<AuthSession>;
   logout: () => Promise<void>;
   sendPasswordReset: (email: string) => Promise<void>;
   updateCurrentUser: (updated: User) => void;
