@@ -24,8 +24,9 @@ import type {
   WorkoutPlan,
   WorkoutSchedule,
 } from '../types';
-import { calculateBmi, formatTimeRange12Hour } from '../utils/formatters';
+import { calculateBmi, formatTimeRange12Hour, normalizePhoneNumber } from '../utils/formatters';
 import {
+  normalizeTraineeEmail,
   resolveEffectiveScheduleStatus,
   validateScheduleSlot,
   validateStatusTransition,
@@ -54,7 +55,14 @@ import {
 } from './firebaseService';
 import type { StaffProvisionPayload } from './firebaseService';
 import { TRAINEE_GROWTH_SERIES, WEEKLY_COMPLETION_SERIES } from './mockData';
-import { generateId, getMockDb, resetMockDb, saveMockDb, simulateLatency } from './mockStore';
+import {
+  generateId,
+  getMockDb,
+  resetMockDb,
+  saveMockDb,
+  simulateLatency,
+  subscribeMockDb,
+} from './mockStore';
 
 function mockResult<T>(data: T, message?: string): ApiResult<T> {
   return {
@@ -103,9 +111,11 @@ export const authService = {
     }
 
     const db = getMockDb();
-    const emailLower = payload.email.trim().toLowerCase();
+    const emailLower = normalizeTraineeEmail(payload.email);
     const allUsers: User[] = [db.admin, ...db.trainers, ...db.trainees];
-    const matched = allUsers.find((u) => u.email.toLowerCase() === emailLower);
+    const matched = allUsers.find(
+      (u) => normalizeTraineeEmail(u.email) === emailLower
+    );
 
     if (!matched || payload.password.length < 6) {
       await simulateLatency(null, 260);
@@ -129,15 +139,31 @@ export const authService = {
     );
   },
 
-  async demoLogin(role: UserRole): Promise<ApiResult<AuthSession>> {
+  async demoLogin(role: UserRole, specificUserId?: string): Promise<ApiResult<AuthSession>> {
     if (!IS_MOCK_DATA_MODE) {
       throw new Error('Demo quick-login is disabled when Firebase backend mode is active.');
     }
 
     const db = getMockDb();
     let user: User = db.admin;
-    if (role === 'trainer') user = db.trainers[0];
-    if (role === 'trainee') user = db.trainees[0];
+    if (role === 'trainer') {
+      user =
+        (specificUserId ? db.trainers.find((t) => t.id === specificUserId) : undefined) ??
+        db.trainers.find(
+          (t) =>
+            t.id === 'trainer-1' || t.email.trim().toLowerCase() === 'trainer@pulsetrack.demo'
+        ) ??
+        db.trainers[0];
+    }
+    if (role === 'trainee') {
+      user =
+        (specificUserId ? db.trainees.find((t) => t.id === specificUserId) : undefined) ??
+        db.trainees.find(
+          (t) =>
+            t.id === 'trainee-1' || t.email.trim().toLowerCase() === 'trainee@pulsetrack.demo'
+        ) ??
+        db.trainees[0];
+    }
 
     const session: AuthSession = {
       user,
@@ -159,9 +185,18 @@ export const authService = {
     }
 
     const db = getMockDb();
-    let user: User = db.trainees[0];
+    let user: User =
+      db.trainees.find(
+        (t) => t.id === 'trainee-1' || t.email.trim().toLowerCase() === 'trainee@pulsetrack.demo'
+      ) ?? db.trainees[0];
     if (roleHint === 'admin') user = db.admin;
-    if (roleHint === 'trainer') user = db.trainers[0];
+    if (roleHint === 'trainer') {
+      user =
+        db.trainers.find(
+          (t) =>
+            t.id === 'trainer-1' || t.email.trim().toLowerCase() === 'trainer@pulsetrack.demo'
+        ) ?? db.trainers[0];
+    }
 
     const session: AuthSession = {
       user,
@@ -306,7 +341,25 @@ export const traineeService = {
     }
 
     const db = getMockDb();
-    const found = db.trainees.find((t) => t.id === id);
+    const caller = getMockCaller();
+    const callerEmail =
+      caller.id && caller.id === id
+        ? (() => {
+            const raw = getStoredSessionRaw();
+            if (!raw) return '';
+            try {
+              const parsed = JSON.parse(raw) as { user?: { email?: string } };
+              return normalizeTraineeEmail(parsed.user?.email);
+            } catch {
+              return '';
+            }
+          })()
+        : '';
+    const found =
+      db.trainees.find((t) => t.id === id || t.uid === id || t.userId === id) ??
+      (callerEmail
+        ? db.trainees.find((t) => normalizeTraineeEmail(t.email) === callerEmail)
+        : undefined);
     if (!found) {
       await simulateLatency(null, 150);
       throw new Error('Trainee record was not found.');
@@ -327,20 +380,38 @@ export const traineeService = {
     }
 
     const db = getMockDb();
-    if (db.trainees.some((t) => t.email.toLowerCase() === input.email.trim().toLowerCase())) {
+    const normalizedEmail = input.email.trim().toLowerCase();
+    const existingEmails = new Set(
+      [db.admin, ...db.trainers, ...db.trainees].map((u) => u.email.trim().toLowerCase())
+    );
+    if (existingEmails.has(normalizedEmail)) {
       await simulateLatency(null, 150);
-      throw new Error('A trainee with this email address already exists.');
+      throw new Error('An account with this email address already exists.');
     }
 
     const trainer = db.trainers.find((tr) => tr.id === input.assignedTrainerId);
+    if (input.assignedTrainerId && !trainer) {
+      await simulateLatency(null, 150);
+      throw new Error('Selected trainer account was not found. Please pick an active trainer.');
+    }
+
+    const id = generateId('trainee');
+    const now = new Date().toISOString();
     const created: Trainee = {
       ...input,
-      id: generateId('trainee'),
+      id,
+      uid: id,
+      userId: id,
+      email: normalizedEmail,
+      phone: input.phone ? normalizePhoneNumber(input.phone) : '',
       role: 'trainee',
       status: input.status ?? 'active',
       currentWeightKg: input.initialWeightKg,
+      assignedTrainerId: input.assignedTrainerId,
+      trainerId: input.assignedTrainerId,
       assignedTrainerName: trainer?.name ?? 'Unassigned',
-      createdAt: new Date().toISOString(),
+      createdAt: now,
+      updatedAt: now,
     };
 
     db.trainees.unshift(created);
@@ -368,12 +439,43 @@ export const traineeService = {
     const idx = db.trainees.findIndex((t) => t.id === id);
     if (idx < 0) throw new Error('Trainee not found.');
 
-    const nextTrainerId = updates.assignedTrainerId ?? db.trainees[idx].assignedTrainerId;
+    if (updates.email !== undefined) {
+      const normalizedEmail = updates.email.trim().toLowerCase();
+      const collision = [
+        db.admin,
+        ...db.trainers,
+        ...db.trainees.filter((t) => t.id !== id),
+      ].some((u) => u.email.trim().toLowerCase() === normalizedEmail);
+      if (collision) {
+        throw new Error('Another account already uses this email address.');
+      }
+    }
+
+    const nextTrainerId =
+      updates.assignedTrainerId ?? updates.trainerId ?? db.trainees[idx].assignedTrainerId;
     const trainer = db.trainers.find((tr) => tr.id === nextTrainerId);
+    if (
+      (updates.assignedTrainerId !== undefined || updates.trainerId !== undefined) &&
+      nextTrainerId &&
+      !trainer
+    ) {
+      throw new Error('Selected trainer account was not found. Please pick an active trainer.');
+    }
+    const existing = db.trainees[idx];
     db.trainees[idx] = {
-      ...db.trainees[idx],
+      ...existing,
       ...updates,
-      assignedTrainerName: trainer?.name ?? db.trainees[idx].assignedTrainerName,
+      id: existing.id,
+      uid: existing.uid || existing.id,
+      userId: existing.userId || existing.id,
+      ...(updates.email !== undefined ? { email: updates.email.trim().toLowerCase() } : {}),
+      ...(updates.phone !== undefined
+        ? { phone: updates.phone ? normalizePhoneNumber(updates.phone) : '' }
+        : {}),
+      assignedTrainerId: nextTrainerId,
+      trainerId: nextTrainerId,
+      assignedTrainerName: trainer?.name ?? existing.assignedTrainerName,
+      updatedAt: new Date().toISOString(),
     };
     saveMockDb(db);
     return simulateLatency(mockResult(db.trainees[idx]));
@@ -490,6 +592,39 @@ export const workoutPlanService = {
     return simulateLatency(mockResult(db.workoutPlans));
   },
 
+  subscribe(
+    onData: (plans: WorkoutPlan[]) => void,
+    onError?: (err: Error) => void
+  ): () => void {
+    if (!IS_MOCK_DATA_MODE) {
+      let cancelled = false;
+      let unsubscribeFn: (() => void) | null = null;
+      getFirebaseCaller()
+        .then((caller) => {
+          if (cancelled) return;
+          unsubscribeFn = firebaseWorkoutPlanService.subscribe(
+            caller.role,
+            caller.uid,
+            onData,
+            onError
+          );
+        })
+        .catch((err: unknown) => {
+          if (!cancelled) {
+            onError?.(err instanceof Error ? err : new Error('Failed to sync workout plans.'));
+          }
+        });
+      return () => {
+        cancelled = true;
+        unsubscribeFn?.();
+      };
+    }
+
+    return subscribeMockDb(() => {
+      onData(getMockDb().workoutPlans);
+    });
+  },
+
   async create(input: CreateWorkoutPlanInput): Promise<ApiResult<WorkoutPlan>> {
     if (!IS_MOCK_DATA_MODE) {
       const caller = await getFirebaseCaller();
@@ -564,16 +699,47 @@ export const workoutPlanService = {
     const db = getMockDb();
     const idx = db.workoutPlans.findIndex((p) => p.id === planId);
     if (idx < 0) throw new Error('Workout plan not found.');
-    db.workoutPlans[idx].assignedTraineeIds = traineeIds;
+    const prevAssigned = new Set(db.workoutPlans[idx].assignedTraineeIds);
+    const matchedIds = new Set<string>();
+    const canonicalIds: string[] = [];
+    for (const rawId of traineeIds.filter(Boolean)) {
+      const trainee = db.trainees.find(
+        (t) => t.id === rawId || t.uid === rawId || t.userId === rawId
+      );
+      const canonical = trainee?.id || trainee?.uid || rawId;
+      if (!matchedIds.has(canonical)) {
+        matchedIds.add(canonical);
+        canonicalIds.push(canonical);
+      }
+    }
+    db.workoutPlans[idx].assignedTraineeIds = canonicalIds;
     db.trainees = db.trainees.map((t) => {
-      if (traineeIds.includes(t.id)) {
+      const isAssigned = [t.id, t.uid, t.userId].some(
+        (candidate) => Boolean(candidate && matchedIds.has(candidate))
+      );
+      if (isAssigned) {
         return { ...t, currentWorkoutPlanId: planId };
       }
-      if (t.currentWorkoutPlanId === planId && !traineeIds.includes(t.id)) {
+      if (t.currentWorkoutPlanId === planId && !isAssigned) {
         return { ...t, currentWorkoutPlanId: undefined };
       }
       return t;
     });
+    const now = new Date().toISOString();
+    for (const tid of canonicalIds) {
+      if (!prevAssigned.has(tid)) {
+        db.notifications.unshift({
+          id: generateId('notif'),
+          userId: tid,
+          title: 'Workout plan assigned',
+          message: `You were assigned "${db.workoutPlans[idx].name}".`,
+          type: 'info',
+          isRead: false,
+          createdAt: now,
+          link: '/trainee/workouts',
+        });
+      }
+    }
     saveMockDb(db);
     return simulateLatency(mockResult(db.workoutPlans[idx]));
   },
@@ -615,6 +781,39 @@ export const nutritionPlanService = {
     }
     const db = getMockDb();
     return simulateLatency(mockResult(db.nutritionPlans));
+  },
+
+  subscribe(
+    onData: (plans: NutritionPlan[]) => void,
+    onError?: (err: Error) => void
+  ): () => void {
+    if (!IS_MOCK_DATA_MODE) {
+      let cancelled = false;
+      let unsubscribeFn: (() => void) | null = null;
+      getFirebaseCaller()
+        .then((caller) => {
+          if (cancelled) return;
+          unsubscribeFn = firebaseNutritionPlanService.subscribe(
+            caller.role,
+            caller.uid,
+            onData,
+            onError
+          );
+        })
+        .catch((err: unknown) => {
+          if (!cancelled) {
+            onError?.(err instanceof Error ? err : new Error('Failed to sync nutrition plans.'));
+          }
+        });
+      return () => {
+        cancelled = true;
+        unsubscribeFn?.();
+      };
+    }
+
+    return subscribeMockDb(() => {
+      onData(getMockDb().nutritionPlans);
+    });
   },
 
   async create(input: CreateNutritionPlanInput): Promise<ApiResult<NutritionPlan>> {
@@ -660,16 +859,47 @@ export const nutritionPlanService = {
     const db = getMockDb();
     const idx = db.nutritionPlans.findIndex((p) => p.id === planId);
     if (idx < 0) throw new Error('Nutrition plan not found.');
-    db.nutritionPlans[idx].assignedTraineeIds = traineeIds;
+    const prevAssigned = new Set(db.nutritionPlans[idx].assignedTraineeIds);
+    const matchedIds = new Set<string>();
+    const canonicalIds: string[] = [];
+    for (const rawId of traineeIds.filter(Boolean)) {
+      const trainee = db.trainees.find(
+        (t) => t.id === rawId || t.uid === rawId || t.userId === rawId
+      );
+      const canonical = trainee?.id || trainee?.uid || rawId;
+      if (!matchedIds.has(canonical)) {
+        matchedIds.add(canonical);
+        canonicalIds.push(canonical);
+      }
+    }
+    db.nutritionPlans[idx].assignedTraineeIds = canonicalIds;
     db.trainees = db.trainees.map((t) => {
-      if (traineeIds.includes(t.id)) {
+      const isAssigned = [t.id, t.uid, t.userId].some(
+        (candidate) => Boolean(candidate && matchedIds.has(candidate))
+      );
+      if (isAssigned) {
         return { ...t, currentNutritionPlanId: planId };
       }
-      if (t.currentNutritionPlanId === planId && !traineeIds.includes(t.id)) {
+      if (t.currentNutritionPlanId === planId && !isAssigned) {
         return { ...t, currentNutritionPlanId: undefined };
       }
       return t;
     });
+    const now = new Date().toISOString();
+    for (const tid of canonicalIds) {
+      if (!prevAssigned.has(tid)) {
+        db.notifications.unshift({
+          id: generateId('notif'),
+          userId: tid,
+          title: 'Nutrition plan assigned',
+          message: `You were assigned "${db.nutritionPlans[idx].name}".`,
+          type: 'info',
+          isRead: false,
+          createdAt: now,
+          link: '/trainee/nutrition',
+        });
+      }
+    }
     saveMockDb(db);
     return simulateLatency(mockResult(db.nutritionPlans[idx]));
   },
@@ -692,6 +922,17 @@ export const nutritionPlanService = {
     const idx = db.nutritionPlans.findIndex((p) => p.id === planId);
     if (idx < 0) throw new Error('Nutrition plan not found.');
     const existing = db.nutritionPlans[idx];
+    const now = new Date().toISOString();
+    const canonicalAssigned = Array.from(
+      new Set(
+        (existing.assignedTraineeIds ?? []).filter(Boolean).map((rawId) => {
+          const trainee = db.trainees.find(
+            (t) => t.id === rawId || t.uid === rawId || t.userId === rawId
+          );
+          return trainee?.id || trainee?.uid || rawId;
+        })
+      )
+    );
     db.nutritionPlans[idx] = {
       ...existing,
       approvalStatus,
@@ -703,9 +944,31 @@ export const nutritionPlanService = {
         approvalStatus === 'approved'
           ? existing.professionalCredentials || professionalCredentials
           : existing.professionalCredentials,
-      approvedAt: approvalStatus === 'approved' ? new Date().toISOString() : undefined,
-      updatedAt: new Date().toISOString(),
+      approvedAt: approvalStatus === 'approved' ? now : undefined,
+      assignedTraineeIds:
+        approvalStatus === 'approved' ? canonicalAssigned : existing.assignedTraineeIds,
+      updatedAt: now,
     };
+    if (approvalStatus === 'approved') {
+      const assignedSet = new Set(canonicalAssigned);
+      db.trainees = db.trainees.map((t) =>
+        [t.id, t.uid, t.userId].some((id) => Boolean(id && assignedSet.has(id)))
+          ? { ...t, currentNutritionPlanId: planId }
+          : t
+      );
+      for (const tid of canonicalAssigned) {
+        db.notifications.unshift({
+          id: generateId('notif'),
+          userId: tid,
+          title: 'Nutrition plan approved',
+          message: `"${existing.name}" has been approved and is ready to view.`,
+          type: 'success',
+          isRead: false,
+          createdAt: now,
+          link: '/trainee/nutrition',
+        });
+      }
+    }
     saveMockDb(db);
     return simulateLatency(mockResult(db.nutritionPlans[idx]));
   },
@@ -717,15 +980,19 @@ export const nutritionPlanService = {
 
 export type CreateScheduleInput = Omit<WorkoutSchedule, 'id'>;
 
-function getMockCallerRole(): UserRole | undefined {
+function getMockCaller(): { id?: string; role?: UserRole } {
   const raw = getStoredSessionRaw();
-  if (!raw) return undefined;
+  if (!raw) return {};
   try {
-    const parsed = JSON.parse(raw) as { user?: { role?: UserRole } };
-    return parsed.user?.role;
+    const parsed = JSON.parse(raw) as { user?: { id?: string; role?: UserRole } };
+    return { id: parsed.user?.id, role: parsed.user?.role };
   } catch {
-    return undefined;
+    return {};
   }
+}
+
+function getMockCallerRole(): UserRole | undefined {
+  return getMockCaller().role;
 }
 
 export const scheduleService = {
@@ -767,13 +1034,9 @@ export const scheduleService = {
       };
     }
 
-    const handleStorage = () => {
+    return subscribeMockDb(() => {
       onData(getMockDb().schedules);
-    };
-    window.addEventListener('storage', handleStorage);
-    return () => {
-      window.removeEventListener('storage', handleStorage);
-    };
+    });
   },
 
   async create(input: CreateScheduleInput): Promise<ApiResult<WorkoutSchedule>> {
@@ -807,10 +1070,19 @@ export const scheduleService = {
     }
 
     const db = getMockDb();
+    const trainee = db.trainees.find(
+      (t) => t.id === input.traineeId || t.uid === input.traineeId || t.userId === input.traineeId
+    );
+    const canonicalTraineeId = trainee?.id || trainee?.uid || input.traineeId;
+    const normalizedTraineeEmail =
+      normalizeTraineeEmail(trainee?.email) || normalizeTraineeEmail(input.traineeEmail);
     const now = new Date().toISOString();
     const created: WorkoutSchedule = {
       ...input,
       id: generateId('sch'),
+      traineeId: canonicalTraineeId,
+      ...(normalizedTraineeEmail ? { traineeEmail: normalizedTraineeEmail } : {}),
+      traineeName: trainee?.name ?? input.traineeName,
       startAtMs: slot.startAtMs,
       endAtMs: slot.endAtMs,
       timeZone: slot.timeZone,
@@ -819,6 +1091,16 @@ export const scheduleService = {
       updatedAt: now,
     };
     db.schedules.unshift(created);
+    db.notifications.unshift({
+      id: generateId('notif'),
+      userId: canonicalTraineeId,
+      title: 'New workout scheduled',
+      message: `${created.trainerName} scheduled "${created.sessionTitle}" on ${created.date} (${formatTimeRange12Hour(created.startTime, created.endTime)}).`,
+      type: 'info',
+      isRead: false,
+      createdAt: now,
+      link: '/schedule',
+    });
     db.auditLogs.unshift({
       id: generateId('audit'),
       action: 'SCHEDULE_CREATED',
@@ -1285,6 +1567,39 @@ export const workoutLogService = {
     return simulateLatency(mockResult(db.workoutLogs));
   },
 
+  subscribe(
+    onData: (logs: WorkoutLog[]) => void,
+    onError?: (err: Error) => void
+  ): () => void {
+    if (!IS_MOCK_DATA_MODE) {
+      let cancelled = false;
+      let unsubscribeFn: (() => void) | null = null;
+      getFirebaseCaller()
+        .then((caller) => {
+          if (cancelled) return;
+          unsubscribeFn = firebaseWorkoutLogService.subscribe(
+            caller.role,
+            caller.uid,
+            onData,
+            onError
+          );
+        })
+        .catch((err: unknown) => {
+          if (!cancelled) {
+            onError?.(err instanceof Error ? err : new Error('Failed to sync workout logs.'));
+          }
+        });
+      return () => {
+        cancelled = true;
+        unsubscribeFn?.();
+      };
+    }
+
+    return subscribeMockDb(() => {
+      onData(getMockDb().workoutLogs);
+    });
+  },
+
   async create(input: CreateWorkoutLogInput): Promise<ApiResult<WorkoutLog>> {
     if (!IS_MOCK_DATA_MODE) {
       const caller = await getFirebaseCaller();
@@ -1349,6 +1664,47 @@ export const mealLogService = {
     return simulateLatency(mockResult(sorted));
   },
 
+  subscribe(
+    onData: (logs: MealLog[]) => void,
+    onError?: (err: Error) => void
+  ): () => void {
+    if (!IS_MOCK_DATA_MODE) {
+      let cancelled = false;
+      let unsubscribeFn: (() => void) | null = null;
+      getFirebaseCaller()
+        .then(async (caller) => {
+          if (cancelled) return;
+          let allowedTraineeIds: string[] | undefined;
+          if (caller.role === 'trainer') {
+            const assigned = await firebaseTraineeService.list('trainer', caller.uid);
+            allowedTraineeIds = assigned.map((t) => t.id);
+          }
+          if (cancelled) return;
+          unsubscribeFn = firebaseMealLogService.subscribe(
+            caller.role,
+            caller.uid,
+            onData,
+            onError,
+            allowedTraineeIds
+          );
+        })
+        .catch((err: unknown) => {
+          if (!cancelled) {
+            onError?.(err instanceof Error ? err : new Error('Failed to sync meal logs.'));
+          }
+        });
+      return () => {
+        cancelled = true;
+        unsubscribeFn?.();
+      };
+    }
+
+    return subscribeMockDb(() => {
+      const sorted = [...getMockDb().mealLogs].sort((a, b) => b.mealDate.localeCompare(a.mealDate));
+      onData(sorted);
+    });
+  },
+
   async create(
     input: Omit<MealLog, 'id' | 'createdAt' | 'updatedAt'>
   ): Promise<ApiResult<MealLog>> {
@@ -1358,14 +1714,32 @@ export const mealLogService = {
       return firebaseResult(created);
     }
     const db = getMockDb();
+    const matchedTrainee = db.trainees.find(
+      (t) => t.id === input.traineeId || t.uid === input.traineeId || t.userId === input.traineeId
+    );
+    const canonicalTraineeId = matchedTrainee?.id || matchedTrainee?.uid || input.traineeId;
     const now = new Date().toISOString();
     const created: MealLog = {
       ...input,
       id: generateId('mlog'),
+      traineeId: canonicalTraineeId,
+      traineeName: matchedTrainee?.name ?? input.traineeName,
       createdAt: now,
       updatedAt: now,
     };
     db.mealLogs.unshift(created);
+    if (matchedTrainee?.assignedTrainerId) {
+      db.notifications.unshift({
+        id: generateId('notif'),
+        userId: matchedTrainee.assignedTrainerId,
+        title: 'Meal log submitted',
+        message: `${created.traineeName} logged ${created.mealTitle} (${created.completed ? 'completed' : 'missed'}).`,
+        type: created.completed ? 'info' : 'warning',
+        isRead: false,
+        createdAt: now,
+        link: '/trainer/nutrition-plans?tab=logs',
+      });
+    }
     saveMockDb(db);
     return simulateLatency(mockResult(created));
   },
@@ -1559,6 +1933,11 @@ export const feedbackService = {
 // Notifications, Audit Logs & Analytics
 // ---------------------------------------------------------------------------
 
+function filterMockNotifications(items: Notification[], callerId?: string): Notification[] {
+  if (!callerId) return [];
+  return items.filter((n) => n.userId === callerId || n.userId === 'all');
+}
+
 export const notificationService = {
   async list(): Promise<ApiResult<Notification[]>> {
     if (!IS_MOCK_DATA_MODE) {
@@ -1567,7 +1946,21 @@ export const notificationService = {
       return firebaseResult(list);
     }
     const db = getMockDb();
-    return simulateLatency(mockResult(db.notifications), undefined);
+    const { id: callerId } = getMockCaller();
+    return simulateLatency(
+      mockResult(filterMockNotifications(db.notifications, callerId)),
+      undefined
+    );
+  },
+
+  subscribe(onData: (items: Notification[]) => void): () => void {
+    if (!IS_MOCK_DATA_MODE) {
+      return () => {};
+    }
+    return subscribeMockDb(() => {
+      const { id: callerId } = getMockCaller();
+      onData(filterMockNotifications(getMockDb().notifications, callerId));
+    });
   },
 
   async markAllRead(): Promise<ApiResult<Notification[]>> {
@@ -1577,9 +1970,17 @@ export const notificationService = {
       return firebaseResult(updated);
     }
     const db = getMockDb();
-    db.notifications = db.notifications.map((n) => ({ ...n, isRead: true }));
+    const { id: callerId } = getMockCaller();
+    if (!callerId) {
+      return simulateLatency(mockResult([]));
+    }
+    db.notifications = db.notifications.map((n) =>
+      n.userId === callerId ? { ...n, isRead: true } : n
+    );
     saveMockDb(db);
-    return simulateLatency(mockResult(db.notifications));
+    return simulateLatency(
+      mockResult(filterMockNotifications(db.notifications, callerId))
+    );
   },
 };
 

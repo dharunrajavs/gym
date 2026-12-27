@@ -871,7 +871,7 @@ export const INITIAL_MEAL_LOGS: MealLog[] = [
 export const INITIAL_NOTIFICATIONS: Notification[] = [
   {
     id: 'notif-1',
-    userId: 'all',
+    userId: 'trainer-1',
     title: 'Review flag ready for trainer check',
     message: 'Liam O’Connor has an unreported session and limited recent measurement entries.',
     type: 'warning',
@@ -881,7 +881,7 @@ export const INITIAL_NOTIFICATIONS: Notification[] = [
   },
   {
     id: 'notif-3',
-    userId: 'all',
+    userId: 'trainee-1',
     title: 'Measurement check-in recorded',
     message: 'Aarav Mehta logged 79.8 kg on 2026-12-14.',
     type: 'info',

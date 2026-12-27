@@ -96,7 +96,28 @@ export function MealLogsPage({ embedded = false }: { embedded?: boolean } = {}) 
   const watchedTraineeId = useWatch({ control, name: 'traineeId' });
   const watchedCategory = useWatch({ control, name: 'category' });
   const userId = user?.id;
+  const userEmail = user?.email?.trim().toLowerCase() ?? '';
   const userRole = user?.role;
+
+  const myTraineeIdSet = useMemo(() => {
+    const ids = new Set<string>();
+    if (userId) ids.add(userId);
+    if (userRole === 'trainee') {
+      for (const t of trainees) {
+        const matchesSelf =
+          t.id === userId ||
+          t.uid === userId ||
+          t.userId === userId ||
+          (userEmail && t.email.trim().toLowerCase() === userEmail);
+        if (matchesSelf) {
+          ids.add(t.id);
+          if (t.uid) ids.add(t.uid);
+          if (t.userId) ids.add(t.userId);
+        }
+      }
+    }
+    return ids;
+  }, [trainees, userEmail, userId, userRole]);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -105,7 +126,7 @@ export function MealLogsPage({ embedded = false }: { embedded?: boolean } = {}) 
       const [logRes, planRes, traineeRes] = await Promise.all([
         mealLogService.list(),
         nutritionPlanService.list(),
-        userRole === 'admin' || userRole === 'trainer'
+        userRole === 'admin' || userRole === 'trainer' || userRole === 'trainee'
           ? traineeService.list()
           : Promise.resolve({ data: [] as Trainee[], isSampleData: true }),
       ]);
@@ -125,7 +146,7 @@ export function MealLogsPage({ embedded = false }: { embedded?: boolean } = {}) 
     Promise.all([
       mealLogService.list(),
       nutritionPlanService.list(),
-      userRole === 'admin' || userRole === 'trainer'
+      userRole === 'admin' || userRole === 'trainer' || userRole === 'trainee'
         ? traineeService.list()
         : Promise.resolve({ data: [] as Trainee[], isSampleData: true }),
     ])
@@ -149,10 +170,34 @@ export function MealLogsPage({ embedded = false }: { embedded?: boolean } = {}) 
     };
   }, [userRole]);
 
+  useEffect(() => {
+    if (!userId) return;
+    const unsubMeals = mealLogService.subscribe(
+      (next) => setLogs(next),
+      (err) => notify.error('Live meal log sync interrupted', err.message)
+    );
+    const unsubPlans = nutritionPlanService.subscribe(
+      (next) => setPlans(next),
+      (err) => notify.error('Live nutrition plan sync interrupted', err.message)
+    );
+    return () => {
+      unsubMeals();
+      unsubPlans();
+    };
+  }, [userId]);
+
   // Pre-fill meal title & plan link when choosing a trainee + category if an assigned plan matches
   useEffect(() => {
     if (!modalOpen || !watchedTraineeId) return;
-    const assignedPlan = plans.find((p) => p.assignedTraineeIds.includes(watchedTraineeId));
+    const targetProfile = trainees.find(
+      (t) =>
+        t.id === watchedTraineeId ||
+        t.uid === watchedTraineeId ||
+        t.userId === watchedTraineeId
+    );
+    const assignedPlan =
+      plans.find((p) => p.id === targetProfile?.currentNutritionPlanId) ??
+      plans.find((p) => p.assignedTraineeIds.includes(watchedTraineeId));
     if (assignedPlan) {
       setValue('nutritionPlanId', assignedPlan.id);
       const matchingMeal = assignedPlan.meals.find((m) => m.category === watchedCategory);
@@ -161,12 +206,12 @@ export function MealLogsPage({ embedded = false }: { embedded?: boolean } = {}) 
         setValue('caloriesActual', matchingMeal.calories);
       }
     }
-  }, [modalOpen, watchedTraineeId, watchedCategory, plans, setValue]);
+  }, [modalOpen, watchedTraineeId, watchedCategory, plans, trainees, setValue]);
 
   const visibleLogs = useMemo(() => {
     const q = search.trim().toLowerCase();
     return logs.filter((log) => {
-      if (userRole === 'trainee' && log.traineeId !== userId) return false;
+      if (userRole === 'trainee' && !myTraineeIdSet.has(log.traineeId)) return false;
       if (traineeFilter !== 'all' && log.traineeId !== traineeFilter) return false;
       if (categoryFilter !== 'all' && log.category !== categoryFilter) return false;
       if (statusFilter === 'completed' && !log.completed) return false;
@@ -181,7 +226,7 @@ export function MealLogsPage({ embedded = false }: { embedded?: boolean } = {}) 
       }
       return true;
     });
-  }, [logs, search, traineeFilter, categoryFilter, statusFilter, userId, userRole]);
+  }, [logs, search, traineeFilter, categoryFilter, statusFilter, myTraineeIdSet, userRole]);
 
   const stats = useMemo(() => {
     const total = visibleLogs.length;

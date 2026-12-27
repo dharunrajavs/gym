@@ -8,10 +8,11 @@ from app.analytics.adherence import analyze_adherence
 from app.analytics.missing_data import assess_data_quality
 from app.analytics.progress_trends import analyze_progress_trends
 from app.analytics.review_flags import generate_review_flags
+from app.services.gemini_explainer import generate_ai_summary
 from app.utils.validation import clean_measurements, clean_workout_logs, parse_iso_date
 
 
-def run_trainee_analysis(payload: Dict[str, Any]) -> Dict[str, Any]:
+def run_trainee_analysis(payload: Dict[str, Any], summary_generator=None) -> Dict[str, Any]:
     trainee_id = str(payload["trainee_id"])
     period_start = parse_iso_date(payload.get("period_start"))
     period_end = parse_iso_date(payload.get("period_end"))
@@ -87,7 +88,7 @@ def run_trainee_analysis(payload: Dict[str, Any]) -> Dict[str, Any]:
     else:
         trend_summary = "No eligible workouts scheduled in the selected window."
 
-    return {
+    report = {
         "trainee_id": trainee_id,
         "analysis_period": {
             "start": period_start.isoformat(),
@@ -110,3 +111,12 @@ def run_trainee_analysis(payload: Dict[str, Any]) -> Dict[str, Any]:
         "review_flags": flags,
         "suggested_trainer_actions": list(dict.fromkeys(f["suggested_action"] for f in flags)),
     }
+    ai_output = (
+        summary_generator(report)
+        if summary_generator is not None
+        else generate_ai_summary(report)
+    )
+    report["generative_ai_output"] = ai_output
+    if ai_output.get("provider") == "gemini" and ai_output.get("overall_summary"):
+        report["trend_summary"] = ai_output["overall_summary"]
+    return report

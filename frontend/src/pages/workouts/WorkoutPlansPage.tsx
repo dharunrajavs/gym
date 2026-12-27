@@ -67,6 +67,9 @@ import {
 } from '../../utils/formatters';
 import {
   getScheduleDisplayBadge,
+  matchesTraineeProfile,
+  matchesTraineeSchedule,
+  normalizeTraineeEmail,
   resolveEffectiveScheduleStatus,
 } from '../../utils/scheduleStatus';
 
@@ -111,6 +114,9 @@ export function WorkoutPlansPage() {
   };
   const canEdit = user?.role === 'admin' || user?.role === 'trainer';
   const canApprove = user?.role === 'admin';
+  const canModifyPlan = (plan: WorkoutPlan) =>
+    user?.role === 'admin' ||
+    (user?.role === 'trainer' && (!plan.createdById || plan.createdById === user.id));
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -157,7 +163,67 @@ export function WorkoutPlansPage() {
   });
 
   const userId = user?.id;
+  const userEmail = normalizeTraineeEmail(user?.email);
   const userRole = user?.role;
+
+  const myTraineeIdSet = useMemo(() => {
+    const ids = new Set<string>();
+    if (userId) ids.add(userId);
+    if (userRole === 'trainee') {
+      for (const t of trainees) {
+        if (matchesTraineeProfile(t, userId, userEmail)) {
+          ids.add(t.id);
+          if (t.uid) ids.add(t.uid);
+          if (t.userId) ids.add(t.userId);
+        }
+      }
+    }
+    return ids;
+  }, [trainees, userEmail, userId, userRole]);
+
+  const scopeTraineeViews = useCallback(
+    (
+      loadedPlans: WorkoutPlan[],
+      loadedTrainees: Trainee[],
+      loadedSchedules: WorkoutSchedule[]
+    ) => {
+      if (userRole !== 'trainee' || !userId) {
+        return {
+          visiblePlans: loadedPlans,
+          visibleSchedules: [] as WorkoutSchedule[],
+        };
+      }
+      const matchedProfile = loadedTrainees.find((t) =>
+        matchesTraineeProfile(t, userId, userEmail)
+      );
+      const ids = new Set<string>(
+        [userId, matchedProfile?.id, matchedProfile?.uid, matchedProfile?.userId].filter(
+          (v): v is string => Boolean(v)
+        )
+      );
+      const visiblePlans = loadedPlans.filter(
+        (p) =>
+          p.id === matchedProfile?.currentWorkoutPlanId ||
+          p.assignedTraineeIds.some((id) => ids.has(id))
+      );
+      const todayIso = getTodayIso();
+      const visibleSchedules = Array.from(
+        new Map(
+          loadedSchedules
+            .filter((s) => matchesTraineeSchedule(s, ids, userEmail || matchedProfile?.email))
+            .map((s) => [s.id, s])
+        ).values()
+      ).sort((a, b) => {
+        const aUp = a.date >= todayIso && (a.status === 'scheduled' || a.status === 'in_progress') ? 0 : 1;
+        const bUp = b.date >= todayIso && (b.status === 'scheduled' || b.status === 'in_progress') ? 0 : 1;
+        if (aUp !== bUp) return aUp - bUp;
+        if (aUp === 0) return `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`);
+        return `${b.date} ${b.startTime}`.localeCompare(`${a.date} ${a.startTime}`);
+      });
+      return { visiblePlans, visibleSchedules };
+    },
+    [userEmail, userId, userRole]
+  );
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -169,21 +235,14 @@ export function WorkoutPlansPage() {
         userRole === 'trainee' ? scheduleService.list() : Promise.resolve({ data: [] as WorkoutSchedule[] }),
         userRole === 'trainee' ? workoutLogService.list() : Promise.resolve({ data: [] as WorkoutLog[] }),
       ]);
-      const visiblePlans =
-        userRole === 'trainee' && userId
-          ? wpRes.data.filter(
-              (p) => p.assignedTraineeIds.includes(userId) || p.approvalStatus === 'approved'
-            )
-          : wpRes.data;
+      const { visiblePlans, visibleSchedules } = scopeTraineeViews(
+        wpRes.data,
+        tRes.data,
+        sRes.data
+      );
       setPlans(visiblePlans);
       setTrainees(tRes.data);
-      setMySchedules(
-        userRole === 'trainee' && userId
-          ? sRes.data
-              .filter((s) => s.traineeId === userId)
-              .sort((a, b) => `${b.date} ${b.startTime}`.localeCompare(`${a.date} ${a.startTime}`))
-          : []
-      );
+      setMySchedules(visibleSchedules);
       setMyLogs(userRole === 'trainee' ? lRes.data : []);
       setIsSample(wpRes.isSampleData);
     } catch (err) {
@@ -191,7 +250,7 @@ export function WorkoutPlansPage() {
     } finally {
       setLoading(false);
     }
-  }, [userId, userRole]);
+  }, [scopeTraineeViews, userRole]);
 
   useEffect(() => {
     let active = true;
@@ -203,21 +262,14 @@ export function WorkoutPlansPage() {
     ])
       .then(([wpRes, tRes, sRes, lRes]) => {
         if (!active) return;
-        const visiblePlans =
-          userRole === 'trainee' && userId
-            ? wpRes.data.filter(
-                (p) => p.assignedTraineeIds.includes(userId) || p.approvalStatus === 'approved'
-              )
-            : wpRes.data;
+        const { visiblePlans, visibleSchedules } = scopeTraineeViews(
+          wpRes.data,
+          tRes.data,
+          sRes.data
+        );
         setPlans(visiblePlans);
         setTrainees(tRes.data);
-        setMySchedules(
-          userRole === 'trainee' && userId
-            ? sRes.data
-                .filter((s) => s.traineeId === userId)
-                .sort((a, b) => `${b.date} ${b.startTime}`.localeCompare(`${a.date} ${a.startTime}`))
-            : []
-        );
+        setMySchedules(visibleSchedules);
         setMyLogs(userRole === 'trainee' ? lRes.data : []);
         setIsSample(wpRes.isSampleData);
         setError(null);
@@ -232,18 +284,57 @@ export function WorkoutPlansPage() {
     return () => {
       active = false;
     };
-  }, [userId, userRole]);
+  }, [scopeTraineeViews, userRole]);
 
   useEffect(() => {
     if (userRole !== 'trainee' || !userId) return;
-    return scheduleService.subscribe((next) => {
-      setMySchedules(
-        next
-          .filter((s) => s.traineeId === userId)
-          .sort((a, b) => `${b.date} ${b.startTime}`.localeCompare(`${a.date} ${a.startTime}`))
-      );
-    });
-  }, [userId, userRole]);
+    const todayIso = getTodayIso();
+    return scheduleService.subscribe(
+      (next) => {
+        setMySchedules(
+          Array.from(
+            new Map(
+              next
+                .filter((s) => matchesTraineeSchedule(s, myTraineeIdSet, userEmail))
+                .map((s) => [s.id, s])
+            ).values()
+          ).sort((a, b) => {
+            const aUp = a.date >= todayIso && (a.status === 'scheduled' || a.status === 'in_progress') ? 0 : 1;
+            const bUp = b.date >= todayIso && (b.status === 'scheduled' || b.status === 'in_progress') ? 0 : 1;
+            if (aUp !== bUp) return aUp - bUp;
+            if (aUp === 0) return `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`);
+            return `${b.date} ${b.startTime}`.localeCompare(`${a.date} ${a.startTime}`);
+          })
+        );
+      },
+      (err) => {
+        notify.error('Live workout sync interrupted', err.message);
+      }
+    );
+  }, [myTraineeIdSet, userEmail, userId, userRole]);
+
+  const matchedCurrentPlanId = useMemo(() => {
+    if (userRole !== 'trainee' || !userId) return undefined;
+    return trainees.find((t) => matchesTraineeProfile(t, userId, userEmail))?.currentWorkoutPlanId;
+  }, [trainees, userEmail, userId, userRole]);
+
+  useEffect(() => {
+    if (userRole !== 'trainee' || !userId) return;
+    return workoutPlanService.subscribe(
+      (next) => {
+        setPlans(
+          next.filter(
+            (p) =>
+              p.id === matchedCurrentPlanId ||
+              p.assignedTraineeIds.some((id) => myTraineeIdSet.has(id))
+          )
+        );
+      },
+      (err) => {
+        notify.error('Live workout plan sync interrupted', err.message);
+      }
+    );
+  }, [matchedCurrentPlanId, myTraineeIdSet, userId, userRole]);
 
   const handleStartWorkout = async (schedule: WorkoutSchedule) => {
     setActiveActionId(schedule.id);
@@ -393,7 +484,7 @@ export function WorkoutPlansPage() {
     try {
       const res = await workoutPlanService.assignToTrainees(assignPlan.id, selectedTraineeIds);
       setPlans((prev) => prev.map((p) => (p.id === res.data.id ? res.data : p)));
-      notify.success('Plan assignments saved', `${selectedTraineeIds.length} trainee(s) assigned.`);
+      notify.success('Plan assignments saved', `${res.data.assignedTraineeIds.length} trainee(s) assigned.`);
       setAssignPlan(null);
     } catch (err) {
       notify.error(err instanceof Error ? err.message : 'Assignment failed.');
@@ -487,6 +578,16 @@ export function WorkoutPlansPage() {
           >
             <History className="h-4 w-4" />
           </button>
+          {canApprove && row.approvalStatus !== 'approved' && (
+            <button
+              type="button"
+              onClick={() => void handleApprovePlan(row)}
+              title="Approve workout plan"
+              className="rounded-lg p-1.5 text-emerald-400 hover:bg-emerald-500/15 hover:text-emerald-300 cursor-pointer"
+            >
+              <CheckCircle2 className="h-4 w-4" />
+            </button>
+          )}
           {canEdit && (
             <>
               <button
@@ -497,14 +598,16 @@ export function WorkoutPlansPage() {
               >
                 <UserPlus className="h-4 w-4" />
               </button>
-              <button
-                type="button"
-                onClick={() => openEditModal(row)}
-                title="Edit workout plan"
-                className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 cursor-pointer"
-              >
-                <Edit2 className="h-4 w-4" />
-              </button>
+              {canModifyPlan(row) && (
+                <button
+                  type="button"
+                  onClick={() => openEditModal(row)}
+                  title="Edit workout plan"
+                  className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 cursor-pointer"
+                >
+                  <Edit2 className="h-4 w-4" />
+                </button>
+              )}
             </>
           )}
         </div>
@@ -762,14 +865,16 @@ export function WorkoutPlansPage() {
                       >
                         Assign
                       </Button>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        leftIcon={<Edit2 className="h-3.5 w-3.5" />}
-                        onClick={() => openEditModal(plan)}
-                      >
-                        Edit
-                      </Button>
+                      {canModifyPlan(plan) && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          leftIcon={<Edit2 className="h-3.5 w-3.5" />}
+                          onClick={() => openEditModal(plan)}
+                        >
+                          Edit
+                        </Button>
+                      )}
                     </>
                   )}
                   {canApprove && plan.approvalStatus !== 'approved' && (
@@ -825,10 +930,27 @@ export function WorkoutPlansPage() {
             />
             <Select
               label="Approval status"
-              options={Object.entries(APPROVAL_STATUS_LABELS).map(([value, label]) => ({
-                value,
-                label,
-              }))}
+              options={Object.entries(APPROVAL_STATUS_LABELS)
+                .filter(([value]) => {
+                  if (canApprove) return true;
+                  if (value === 'draft' || value === 'pending_review') return true;
+                  return editingPlan?.approvalStatus === value;
+                })
+                .map(([value, label]) => ({
+                  value,
+                  label,
+                }))}
+              disabled={
+                !canApprove &&
+                editingPlan !== null &&
+                editingPlan.approvalStatus !== 'draft' &&
+                editingPlan.approvalStatus !== 'pending_review'
+              }
+              hint={
+                !canApprove
+                  ? 'Trainers submit plans as Draft or Pending Review; only administrators can approve.'
+                  : undefined
+              }
               error={errors.approvalStatus?.message}
               required
               {...register('approvalStatus')}
@@ -1039,6 +1161,15 @@ export function WorkoutPlansPage() {
         size="md"
       >
         <div className="space-y-4">
+          {userRole === 'trainer' &&
+            assignPlan &&
+            assignPlan.assignedTraineeIds.some(
+              (id) => !trainees.some((t) => t.id === id || t.uid === id || t.userId === id)
+            ) && (
+              <p className="rounded-lg border border-zinc-800 bg-zinc-950/70 px-3 py-2 text-xs text-zinc-400">
+                Trainees assigned under other coaches remain preserved when you save.
+              </p>
+            )}
           <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
             {trainees
               .filter((t) => t.status === 'active')
@@ -1054,6 +1185,7 @@ export function WorkoutPlansPage() {
                     <div>
                       <p className="font-medium text-zinc-100">{t.name}</p>
                       <p className="text-xs text-zinc-400">
+                        {t.email ? `${t.email} • ` : ''}
                         {FITNESS_GOAL_LABELS[t.fitnessGoal]} • Coach: {t.assignedTrainerName}
                       </p>
                     </div>

@@ -561,16 +561,85 @@ export function AiInsightsPage() {
             title="Grounded AI Progress Summary"
             description={`Analyzed ${formatDateTime(activeAnalysis.analyzedAt)} • Window: ${activeAnalysis.analysis_period.label}`}
             action={
-              <StatusBadge
-                label={`Sufficiency: ${activeAnalysis.data_sufficiency}`}
-                tone={getSufficiencyTone(activeAnalysis.data_sufficiency)}
-              />
+              <div className="flex flex-wrap items-center gap-2">
+                {activeAnalysis.generative_ai_output && (
+                  <StatusBadge
+                    label={
+                      activeAnalysis.generative_ai_output.provider === 'gemini'
+                        ? `Gemini${activeAnalysis.generative_ai_output.model ? ` (${activeAnalysis.generative_ai_output.model})` : ''}`
+                        : `Fallback (${activeAnalysis.generative_ai_output.fallback_reason ?? 'offline'})`
+                    }
+                    tone={
+                      activeAnalysis.generative_ai_output.provider === 'gemini'
+                        ? 'indigo'
+                        : 'neutral'
+                    }
+                  />
+                )}
+                <StatusBadge
+                  label={`Sufficiency: ${activeAnalysis.data_sufficiency}`}
+                  tone={getSufficiencyTone(activeAnalysis.data_sufficiency)}
+                />
+              </div>
             }
           >
             <div className="space-y-4">
               <div className="rounded-xl border border-red-500/25 bg-red-950/20 p-4 text-sm text-zinc-100 leading-relaxed">
                 {activeAnalysis.trend_summary}
               </div>
+
+              {activeAnalysis.generative_ai_output && (
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  {activeAnalysis.generative_ai_output.main_findings.length > 0 && (
+                    <div className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-4 space-y-2">
+                      <p className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                        <Sparkles className="h-3.5 w-3.5 text-red-400" />
+                        Key Findings
+                      </p>
+                      <ul className="space-y-1 text-xs text-zinc-300">
+                        {activeAnalysis.generative_ai_output.main_findings.map((item) => (
+                          <li key={item}>• {item}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  <div className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-4 space-y-2">
+                    <p className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                      Progress Explanation
+                    </p>
+                    <p className="text-xs text-zinc-300 leading-relaxed">
+                      {activeAnalysis.generative_ai_output.progress_explanation}
+                    </p>
+                  </div>
+
+                  {activeAnalysis.generative_ai_output.potential_issues.length > 0 && (
+                    <div className="rounded-xl border border-amber-500/25 bg-amber-950/15 p-4 space-y-2">
+                      <p className="text-xs font-semibold uppercase tracking-wider text-amber-300">
+                        Potential Issues
+                      </p>
+                      <ul className="space-y-1 text-xs text-zinc-200">
+                        {activeAnalysis.generative_ai_output.potential_issues.map((item) => (
+                          <li key={item}>• {item}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {activeAnalysis.generative_ai_output.follow_up_suggestions.length > 0 && (
+                    <div className="rounded-xl border border-emerald-500/25 bg-emerald-950/15 p-4 space-y-2">
+                      <p className="text-xs font-semibold uppercase tracking-wider text-emerald-300">
+                        Trainer-Reviewed Suggestions
+                      </p>
+                      <ul className="space-y-1 text-xs text-zinc-200">
+                        {activeAnalysis.generative_ai_output.follow_up_suggestions.map((item) => (
+                          <li key={item}>• {item}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {activeAnalysis.missing_data_indicators.data_quality_notes.length > 0 && (
                 <div className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-4 space-y-2">
@@ -583,6 +652,12 @@ export function AiInsightsPage() {
                     ))}
                   </ul>
                 </div>
+              )}
+
+              {activeAnalysis.generative_ai_output?.disclaimer && (
+                <p className="text-[11px] text-zinc-500">
+                  {activeAnalysis.generative_ai_output.disclaimer}
+                </p>
               )}
             </div>
           </Card>

@@ -211,7 +211,7 @@ export function App() {
                 element={
                   <RoleRedirectOrRender
                     redirects={{ trainee: '/trainee/workouts' }}
-                    allowedRoles={['trainer']}
+                    allowedRoles={['admin', 'trainer']}
                   >
                     <WorkoutPlansPage />
                   </RoleRedirectOrRender>
@@ -222,7 +222,7 @@ export function App() {
                 element={
                   <RoleRedirectOrRender
                     redirects={{ trainee: '/trainee/nutrition' }}
-                    allowedRoles={['trainer', 'nutrition_professional']}
+                    allowedRoles={['admin', 'trainer', 'nutrition_professional']}
                   >
                     <NutritionPlansPage />
                   </RoleRedirectOrRender>
@@ -254,7 +254,7 @@ export function App() {
                 path="/ai-insights"
                 element={
                   <ProtectedRoute
-                    allowedRoles={['trainer', 'nutrition_professional', 'trainee']}
+                    allowedRoles={['admin', 'trainer', 'nutrition_professional', 'trainee']}
                   >
                     <AiInsightsPage />
                   </ProtectedRoute>

@@ -38,6 +38,8 @@ export interface UserPreferences {
 
 export interface User {
   id: string;
+  uid?: string;
+  userId?: string;
   name: string;
   email: string;
   role: UserRole;
@@ -100,6 +102,7 @@ export interface Trainee extends User {
   fitnessGoal: FitnessGoalType;
   goalSummary?: string;
   assignedTrainerId: string;
+  trainerId?: string;
   assignedTrainerName?: string;
   startDate: string;
   currentWorkoutPlanId?: string;
@@ -207,6 +210,7 @@ export interface MealLog {
 export interface WorkoutSchedule {
   id: string;
   traineeId: string;
+  traineeEmail?: string;
   traineeName: string;
   trainerId: string;
   trainerName: string;
@@ -505,6 +509,20 @@ export interface FastApiProgressResponse {
   trend_summary: string;
   review_flags: FastApiReviewFlag[];
   suggested_trainer_actions: string[];
+  generative_ai_output?: GenerativeAiOutput;
+}
+
+export interface GenerativeAiOutput {
+  overall_summary: string;
+  main_findings: string[];
+  progress_explanation: string;
+  potential_issues: string[];
+  follow_up_suggestions: string[];
+  data_limitations: string[];
+  provider: 'gemini' | 'deterministic_fallback';
+  model: string | null;
+  fallback_reason: string | null;
+  disclaimer: string;
 }
 
 export interface MealAdherenceSummary {

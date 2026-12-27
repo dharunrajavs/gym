@@ -150,7 +150,8 @@ export function Navbar({ onOpenMobileMenu }: NavbarProps) {
     if (user?.role === 'admin' || user?.role === 'trainer') {
       void traineeService.list().then((res) => setTrainees(res.data)).catch(() => {});
     }
-  }, [user?.role]);
+    return notificationService.subscribe((next) => setNotifications(next));
+  }, [user?.id, user?.role]);
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {

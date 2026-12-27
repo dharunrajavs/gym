@@ -1,5 +1,5 @@
 import { onAuthStateChanged } from 'firebase/auth';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { notify } from '../components/ui/notify';
 import { getStoredSessionRaw, SESSION_STORAGE_KEY } from '../services/apiClient';
@@ -28,11 +28,26 @@ function loadStoredMockSession(): AuthSession | null {
   }
 }
 
+function formatRoleLabel(role: UserRole): string {
+  if (role === 'admin') return 'Admin';
+  if (role === 'trainer') return 'Trainer';
+  if (role === 'trainee') return 'Trainee';
+  return 'Nutrition Professional';
+}
+
+function assertExpectedRole(actual: UserRole, expected?: UserRole): string | null {
+  if (!expected || actual === 'nutrition_professional' || actual === expected) {
+    return null;
+  }
+  return `This account is registered as ${formatRoleLabel(actual)}, not ${formatRoleLabel(expected)}. Select the ${formatRoleLabel(actual)} role above and sign in again.`;
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<AuthSession | null>(() => loadStoredMockSession());
   const [authInitializing, setAuthInitializing] = useState<boolean>(
     () => !IS_MOCK_DATA_MODE && isFirebaseConfigured()
   );
+  const expectedRoleRef = useRef<UserRole | null>(null);
 
   const persistMockSession = useCallback((next: AuthSession | null, rememberMe = true) => {
     setSession(next);
@@ -68,10 +83,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (!fbUser) {
           if (active) setSession(null);
         } else {
-          const resolved = await resolveCurrentFirebaseUser();
+          let resolved: AuthSession | null = null;
+          try {
+            resolved = await resolveCurrentFirebaseUser();
+          } catch {
+            // Retry once on transient network/SSL hiccup before clearing a stored session.
+            await new Promise((r) => window.setTimeout(r, 600));
+            if (!active) return;
+            resolved = await resolveCurrentFirebaseUser();
+          }
           if (!active) return;
           if (resolved?.user.status === 'inactive') {
             await authService.logout();
+            setSession(null);
+          } else if (
+            expectedRoleRef.current &&
+            resolved &&
+            assertExpectedRole(resolved.user.role, expectedRoleRef.current)
+          ) {
+            // Defer to the active login/loginWithGoogle handler so it signs out cleanly with no redirect flash.
             setSession(null);
           } else {
             setSession(resolved);
@@ -91,21 +121,37 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const login = useCallback(
-    async (email: string, password: string, rememberMe: boolean): Promise<AuthSession> => {
-      const result = await authService.login({ email, password, rememberMe });
-      if (IS_MOCK_DATA_MODE) {
-        persistMockSession(result.data, rememberMe);
-      } else {
-        setSession(result.data);
+    async (
+      email: string,
+      password: string,
+      rememberMe: boolean,
+      expectedRole?: UserRole
+    ): Promise<AuthSession> => {
+      expectedRoleRef.current = expectedRole ?? null;
+      try {
+        const result = await authService.login({ email, password, rememberMe });
+        const mismatch = assertExpectedRole(result.data.user.role, expectedRole);
+        if (mismatch) {
+          await authService.logout();
+          persistMockSession(null);
+          throw new Error(mismatch);
+        }
+        if (IS_MOCK_DATA_MODE) {
+          persistMockSession(result.data, rememberMe);
+        } else {
+          setSession(result.data);
+        }
+        return result.data;
+      } finally {
+        expectedRoleRef.current = null;
       }
-      return result.data;
     },
     [persistMockSession]
   );
 
   const demoLogin = useCallback(
-    async (role: UserRole): Promise<AuthSession> => {
-      const result = await authService.demoLogin(role);
+    async (role: UserRole, specificUserId?: string): Promise<AuthSession> => {
+      const result = await authService.demoLogin(role, specificUserId);
       persistMockSession(result.data, true);
       return result.data;
     },
@@ -113,14 +159,29 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const loginWithGoogle = useCallback(
-    async (rememberMe: boolean, roleHint?: UserRole): Promise<AuthSession> => {
-      const result = await authService.loginWithGoogle(rememberMe, roleHint);
-      if (IS_MOCK_DATA_MODE) {
-        persistMockSession(result.data, rememberMe);
-      } else {
-        setSession(result.data);
+    async (
+      rememberMe: boolean,
+      roleHint?: UserRole,
+      expectedRole?: UserRole
+    ): Promise<AuthSession> => {
+      expectedRoleRef.current = expectedRole ?? null;
+      try {
+        const result = await authService.loginWithGoogle(rememberMe, roleHint);
+        const mismatch = assertExpectedRole(result.data.user.role, expectedRole);
+        if (mismatch) {
+          await authService.logout();
+          persistMockSession(null);
+          throw new Error(mismatch);
+        }
+        if (IS_MOCK_DATA_MODE) {
+          persistMockSession(result.data, rememberMe);
+        } else {
+          setSession(result.data);
+        }
+        return result.data;
+      } finally {
+        expectedRoleRef.current = null;
       }
-      return result.data;
     },
     [persistMockSession]
   );
