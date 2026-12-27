@@ -75,6 +75,7 @@ export function RoleAiAssistantPanel({
 }: RoleAiAssistantPanelProps) {
   const [loading, setLoading] = useState(false);
   const [response, setResponse] = useState<RoleAiAssistantResponse | null>(null);
+  const [assistantError, setAssistantError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
@@ -101,6 +102,7 @@ export function RoleAiAssistantPanel({
 
   const handleRun = async () => {
     setLoading(true);
+    setAssistantError(null);
     try {
       const res = await roleAiService.runRoleAssistant({
         role,
@@ -121,7 +123,9 @@ export function RoleAiAssistantPanel({
       setResponse(res);
       notify.success('AI brief ready', `${ROLE_LABELS[role]} updated and logged.`);
     } catch (err) {
-      notify.error(err instanceof Error ? err.message : 'AI assistant request failed.');
+      const msg = err instanceof Error ? err.message : 'AI assistant request failed.';
+      setAssistantError(msg);
+      notify.error(msg);
     } finally {
       setLoading(false);
     }
@@ -190,6 +194,15 @@ export function RoleAiAssistantPanel({
                         : 'indigo'
               }
             />
+          </div>
+        )}
+
+        {assistantError && (
+          <div
+            role="alert"
+            className="rounded-xl border border-amber-500/30 bg-amber-950/25 px-3.5 py-2.5 text-xs text-amber-200"
+          >
+            {assistantError}
           </div>
         )}
 

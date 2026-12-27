@@ -56,6 +56,38 @@ export const AI_SERVICE_URL =
       ? 'http://127.0.0.1:8000'
       : '';
 
+async function readErrorDetail(response: Response): Promise<string> {
+  const raw = (await response.text().catch(() => '')).trim();
+  if (!raw) return '';
+  const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
+  if (contentType.includes('text/html') || /^<(!doctype|html)/i.test(raw)) {
+    return 'Server returned an HTML page instead of a JSON API error.';
+  }
+  return raw.slice(0, 240);
+}
+
+async function parseJsonResponse<T>(response: Response, endpointPath: string): Promise<T> {
+  const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
+  const raw = await response.text();
+  const trimmed = raw.trimStart();
+  if (
+    !contentType.includes('application/json') ||
+    /^<(!doctype|html|\?xml)/i.test(trimmed) ||
+    trimmed.startsWith('<')
+  ) {
+    throw new Error(
+      `AI service at ${AI_SERVICE_URL}${endpointPath} returned HTML or non-JSON instead of JSON. Verify VITE_AI_SERVICE_URL points to the FastAPI server (not the frontend app URL) or enable Cloud Functions proxy.`
+    );
+  }
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    throw new Error(
+      `AI service at ${AI_SERVICE_URL}${endpointPath} returned malformed JSON.`
+    );
+  }
+}
+
 const AI_SERVICE_TOKEN = (import.meta.env.VITE_AI_SERVICE_TOKEN as string | undefined) || '';
 
 function computeMealAdherence(
@@ -230,13 +262,16 @@ async function callFastApiProgressEngine(
   }
 
   if (!response.ok) {
-    const detail = await response.text().catch(() => '');
+    const detail = await readErrorDetail(response);
     throw new Error(
       `FastAPI AI service returned HTTP ${response.status}${detail ? `: ${detail}` : ''}`
     );
   }
 
-  const result = (await response.json()) as FastApiProgressResponse;
+  const result = await parseJsonResponse<FastApiProgressResponse>(
+    response,
+    '/analyze/progress'
+  );
   return { result, source: 'fastapi' };
 }
 
@@ -248,7 +283,7 @@ export const aiAnalysisService = {
     try {
       const res = await fetch(`${AI_SERVICE_URL}/health`);
       if (!res.ok) return { online: false, url: AI_SERVICE_URL };
-      const data = (await res.json().catch(() => null)) as { service?: string } | null;
+      const data = await parseJsonResponse<{ service?: string }>(res, '/health').catch(() => null);
       return {
         online: data?.service === 'pulsetrack-analytics',
         url: AI_SERVICE_URL,
@@ -1123,12 +1158,15 @@ export const roleAiService = {
         );
       }
       if (!response.ok) {
-        const detail = await response.text().catch(() => '');
+        const detail = await readErrorDetail(response);
         throw new Error(
           `FastAPI AI assistant returned HTTP ${response.status}${detail ? `: ${detail}` : ''}`
         );
       }
-      const data = (await response.json()) as RoleAiAssistantResponse;
+      const data = await parseJsonResponse<RoleAiAssistantResponse>(
+        response,
+        '/analyze/assistant'
+      );
       result = { ...data, source: 'fastapi' };
 
       const db = getFirebaseDb();

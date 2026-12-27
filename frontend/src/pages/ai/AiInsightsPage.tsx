@@ -98,6 +98,7 @@ export function AiInsightsPage() {
   const [studioAuditCount, setStudioAuditCount] = useState<number>(0);
 
   const [running, setRunning] = useState(false);
+  const [analysisError, setAnalysisError] = useState<string | null>(null);
   const [history, setHistory] = useState<AiAnalysisRecord[]>([]);
   const [activeAnalysis, setActiveAnalysis] = useState<AiAnalysisRecord | null>(null);
   const [suggestions, setSuggestions] = useState<AiReviewSuggestion[]>([]);
@@ -271,6 +272,7 @@ export function AiInsightsPage() {
     const trainee = trainees.find((t) => t.id === selectedTraineeId);
     if (!trainee) return;
     setRunning(true);
+    setAnalysisError(null);
     try {
       const [sRes, lRes, mlRes, mRes, gRes, fbRes] = await Promise.all([
         scheduleService.list(),
@@ -301,7 +303,9 @@ export function AiInsightsPage() {
       );
     } catch (err) {
       setFastApiOnline(false);
-      notify.error(err instanceof Error ? err.message : 'FastAPI analysis failed.');
+      const msg = err instanceof Error ? err.message : 'FastAPI analysis failed.';
+      setAnalysisError(msg);
+      notify.error(msg);
     } finally {
       setRunning(false);
     }
@@ -487,6 +491,15 @@ export function AiInsightsPage() {
           </div>
         </div>
       </Card>
+
+      {analysisError && (
+        <div
+          role="alert"
+          className="rounded-xl border border-amber-500/30 bg-amber-950/25 px-4 py-3 text-xs text-amber-200"
+        >
+          {analysisError}
+        </div>
+      )}
 
       {!activeAnalysis ? (
         <EmptyState
