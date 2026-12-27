@@ -922,6 +922,17 @@ export const nutritionPlanService = {
     const idx = db.nutritionPlans.findIndex((p) => p.id === planId);
     if (idx < 0) throw new Error('Nutrition plan not found.');
     const existing = db.nutritionPlans[idx];
+    const now = new Date().toISOString();
+    const canonicalAssigned = Array.from(
+      new Set(
+        (existing.assignedTraineeIds ?? []).filter(Boolean).map((rawId) => {
+          const trainee = db.trainees.find(
+            (t) => t.id === rawId || t.uid === rawId || t.userId === rawId
+          );
+          return trainee?.id || trainee?.uid || rawId;
+        })
+      )
+    );
     db.nutritionPlans[idx] = {
       ...existing,
       approvalStatus,
@@ -933,9 +944,31 @@ export const nutritionPlanService = {
         approvalStatus === 'approved'
           ? existing.professionalCredentials || professionalCredentials
           : existing.professionalCredentials,
-      approvedAt: approvalStatus === 'approved' ? new Date().toISOString() : undefined,
-      updatedAt: new Date().toISOString(),
+      approvedAt: approvalStatus === 'approved' ? now : undefined,
+      assignedTraineeIds:
+        approvalStatus === 'approved' ? canonicalAssigned : existing.assignedTraineeIds,
+      updatedAt: now,
     };
+    if (approvalStatus === 'approved') {
+      const assignedSet = new Set(canonicalAssigned);
+      db.trainees = db.trainees.map((t) =>
+        [t.id, t.uid, t.userId].some((id) => Boolean(id && assignedSet.has(id)))
+          ? { ...t, currentNutritionPlanId: planId }
+          : t
+      );
+      for (const tid of canonicalAssigned) {
+        db.notifications.unshift({
+          id: generateId('notif'),
+          userId: tid,
+          title: 'Nutrition plan approved',
+          message: `"${existing.name}" has been approved and is ready to view.`,
+          type: 'success',
+          isRead: false,
+          createdAt: now,
+          link: '/trainee/nutrition',
+        });
+      }
+    }
     saveMockDb(db);
     return simulateLatency(mockResult(db.nutritionPlans[idx]));
   },

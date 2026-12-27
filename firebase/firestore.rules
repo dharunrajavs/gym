@@ -208,7 +208,9 @@ service cloud.firestore {
       allow read: if isAdmin()
         || isNutritionProfessional()
         || isTrainer()
-        || (isTrainee() && request.auth.uid in resource.data.assignedTraineeIds);
+        || (isTrainee()
+            && request.auth.uid in resource.data.assignedTraineeIds
+            && resource.data.approvalStatus == 'approved');
 
       allow create: if isAdmin()
         || isNutritionProfessional()

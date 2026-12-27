@@ -7,7 +7,17 @@ import {
   assertSucceeds,
   initializeTestEnvironment,
 } from '@firebase/rules-unit-testing';
-import { deleteDoc, doc, getDoc, setDoc, updateDoc } from 'firebase/firestore';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  query,
+  setDoc,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
 
 const PROJECT_ID = 'pulsetrack-rules-test';
 const rules = fs.readFileSync(path.resolve('firestore.rules'), 'utf8');
@@ -805,6 +815,7 @@ describe('PulseTrack Firestore Security Rules', () => {
         createdAt: '2026-12-27T00:00:00Z',
       })
     );
+    // Trainee cannot spoof notifications for other trainees, unassigned trainers, or admins
     await assertFails(
       setDoc(doc(trainee1Db, 'notifications', 'notif-spoof-admin'), {
         id: 'notif-spoof-admin',
@@ -815,6 +826,64 @@ describe('PulseTrack Firestore Security Rules', () => {
         isRead: false,
         createdAt: '2026-12-27T00:00:00Z',
       })
+    );
+  });
+
+  it('restricts trainee nutritionPlans reads strictly to own approved plans', async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      const db = context.firestore();
+      await setDoc(doc(db, 'nutritionPlans', 'np-approved-own'), {
+        id: 'np-approved-own',
+        name: 'Approved Own Cut',
+        createdById: 'trainer-1',
+        approvalStatus: 'approved',
+        assignedTraineeIds: ['trainee-1'],
+      });
+      await setDoc(doc(db, 'nutritionPlans', 'np-approved-other'), {
+        id: 'np-approved-other',
+        name: 'Approved Other Plan',
+        createdById: 'trainer-2',
+        approvalStatus: 'approved',
+        assignedTraineeIds: ['trainee-4'],
+      });
+      await setDoc(doc(db, 'nutritionPlans', 'np-draft-own'), {
+        id: 'np-draft-own',
+        name: 'Draft Own Plan',
+        createdById: 'trainer-1',
+        approvalStatus: 'draft',
+        assignedTraineeIds: ['trainee-1'],
+      });
+    });
+
+    const trainee1Db = testEnv.authenticatedContext('trainee-1', { role: 'trainee' }).firestore();
+
+    // Own approved plan allowed via getDoc and matching compound query
+    await assertSucceeds(getDoc(doc(trainee1Db, 'nutritionPlans', 'np-approved-own')));
+    const approvedSnap = await assertSucceeds(
+      getDocs(
+        query(
+          collection(trainee1Db, 'nutritionPlans'),
+          where('assignedTraineeIds', 'array-contains', 'trainee-1'),
+          where('approvalStatus', '==', 'approved')
+        )
+      )
+    );
+    assert.deepEqual(
+      approvedSnap.docs.map((d) => d.id),
+      ['np-approved-own']
+    );
+
+    // Unapproved own plans (pending_review / draft), other trainee's approved plan, and unfiltered query denied
+    await assertFails(getDoc(doc(trainee1Db, 'nutritionPlans', 'np-1')));
+    await assertFails(getDoc(doc(trainee1Db, 'nutritionPlans', 'np-draft-own')));
+    await assertFails(getDoc(doc(trainee1Db, 'nutritionPlans', 'np-approved-other')));
+    await assertFails(
+      getDocs(
+        query(
+          collection(trainee1Db, 'nutritionPlans'),
+          where('assignedTraineeIds', 'array-contains', 'trainee-1')
+        )
+      )
     );
   });
 });

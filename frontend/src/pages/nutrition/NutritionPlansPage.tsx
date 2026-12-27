@@ -124,6 +124,7 @@ export function NutritionPlansPage() {
   const [isSample, setIsSample] = useState(true);
 
   const [plans, setPlans] = useState<NutritionPlan[]>([]);
+  const [nutritionSyncKey, setNutritionSyncKey] = useState(0);
   const [trainees, setTrainees] = useState<Trainee[]>([]);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
@@ -166,8 +167,9 @@ export function NutritionPlansPage() {
       );
       return loadedPlans.filter(
         (p) =>
-          p.id === matchedProfile?.currentNutritionPlanId ||
-          p.assignedTraineeIds.some((id) => ids.has(id))
+          (p.approvalStatus ?? '').trim().toLowerCase() === 'approved' &&
+          (p.id === matchedProfile?.currentNutritionPlanId ||
+            p.assignedTraineeIds.some((id) => ids.has(id)))
       );
     },
     [userEmail, userId, userRole]
@@ -184,6 +186,7 @@ export function NutritionPlansPage() {
       setPlans(filterVisiblePlans(npRes.data, tRes.data));
       setTrainees(tRes.data);
       setIsSample(npRes.isSampleData);
+      setNutritionSyncKey((k) => k + 1);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load nutrition plans.');
     } finally {
@@ -223,7 +226,7 @@ export function NutritionPlansPage() {
         notify.error('Live nutrition plan sync interrupted', err.message);
       }
     );
-  }, [filterVisiblePlans, trainees, userId]);
+  }, [filterVisiblePlans, nutritionSyncKey, trainees, userId]);
 
   const filteredPlans = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -410,7 +413,12 @@ export function NutritionPlansPage() {
         user?.role === 'admin' ? 'Studio Clinical & Program Oversight' : undefined
       );
       setPlans((prev) => prev.map((p) => (p.id === res.data.id ? res.data : p)));
-      notify.success('Nutrition plan approved', `"${res.data.name}" is now approved.`);
+      notify.success(
+        'Nutrition plan approved',
+        res.data.assignedTraineeIds.length > 0
+          ? `"${res.data.name}" is now visible to ${res.data.assignedTraineeIds.length} assigned trainee(s).`
+          : `"${res.data.name}" is approved. Click Assign to share it with trainees.`
+      );
       setApproveTarget(null);
     } catch (err) {
       notify.error(err instanceof Error ? err.message : 'Approval failed.');
@@ -890,7 +898,11 @@ export function NutritionPlansPage() {
         onClose={() => setApproveTarget(null)}
         onConfirm={() => void handleConfirmApprove()}
         title="Approve Nutrition Plan"
-        message={`Confirm administrator approval for "${approveTarget?.name ?? ''}"? Once approved, this nutrition plan is marked ready for trainee assignment.`}
+        message={
+          approveTarget && approveTarget.assignedTraineeIds.length === 0
+            ? `Confirm administrator approval for "${approveTarget.name}"? 0 trainees are currently assigned — after approving, click Assign so trainees can view this plan.`
+            : `Confirm administrator approval for "${approveTarget?.name ?? ''}"? Once approved, ${approveTarget?.assignedTraineeIds.length ?? 0} assigned trainee(s) will see it immediately.`
+        }
         confirmLabel="Approve Plan"
         variant="primary"
         isLoading={approveLoading}

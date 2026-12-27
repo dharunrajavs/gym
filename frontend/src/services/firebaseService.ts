@@ -1333,10 +1333,15 @@ export const firebaseNutritionPlanService = {
     try {
       const constraints: QueryConstraint[] = [];
       if (role === 'trainee' && uid) {
-        constraints.push(where('assignedTraineeIds', 'array-contains', uid));
+        constraints.push(
+          where('assignedTraineeIds', 'array-contains', uid),
+          where('approvalStatus', '==', 'approved')
+        );
       }
       const res = await fetchCollection<NutritionPlan>('nutritionPlans', constraints, 100);
-      return res.items;
+      return role === 'trainee'
+        ? res.items.filter((p) => (p.approvalStatus ?? '').trim().toLowerCase() === 'approved')
+        : res.items;
     } catch (err) {
       throw formatFirebaseError(err, 'Failed to fetch nutrition plans.');
     }
@@ -1351,16 +1356,25 @@ export const firebaseNutritionPlanService = {
     const db = getFirebaseDb();
     const constraints: QueryConstraint[] = [];
     if (role === 'trainee' && uid) {
-      constraints.push(where('assignedTraineeIds', 'array-contains', uid));
+      constraints.push(
+        where('assignedTraineeIds', 'array-contains', uid),
+        where('approvalStatus', '==', 'approved')
+      );
     }
     const q = query(collection(db, 'nutritionPlans'), ...constraints, limit(100));
     return onSnapshot(
       q,
       (snap) => {
-        const items = snap.docs.map((d) => ({
-          ...(d.data() as NutritionPlan),
-          id: d.id,
-        }));
+        const items = snap.docs
+          .map((d) => ({
+            ...(d.data() as NutritionPlan),
+            id: d.id,
+          }))
+          .filter(
+            (p) =>
+              role !== 'trainee' ||
+              (p.approvalStatus ?? '').trim().toLowerCase() === 'approved'
+          );
         onData(items);
       },
       (err) => {
@@ -1377,8 +1391,12 @@ export const firebaseNutritionPlanService = {
       const db = getFirebaseDb();
       const ref = doc(collection(db, 'nutritionPlans'));
       const now = new Date().toISOString();
+      const normalizedStatus = (input.approvalStatus ?? 'pending_review')
+        .trim()
+        .toLowerCase() as ApprovalStatus;
       const payload: NutritionPlan = stripUndefinedDeep({
         ...input,
+        approvalStatus: normalizedStatus,
         id: ref.id,
         createdById: actorUid ?? input.createdById,
         createdAt: now,
@@ -1396,10 +1414,20 @@ export const firebaseNutritionPlanService = {
     try {
       const db = getFirebaseDb();
       const now = new Date().toISOString();
+      const normalizedUpdates: Partial<NutritionPlan> = {
+        ...updates,
+        ...(updates.approvalStatus
+          ? {
+              approvalStatus: updates.approvalStatus
+                .trim()
+                .toLowerCase() as ApprovalStatus,
+            }
+          : {}),
+      };
       await updateDoc(
         doc(db, 'nutritionPlans', id),
         stripUndefinedDeep({
-          ...updates,
+          ...normalizedUpdates,
           updatedAt: now,
           ...(actorUid ? { updatedBy: actorUid } : {}),
         })
@@ -1631,6 +1659,29 @@ export const firebaseNutritionPlanService = {
       if (!snap.exists()) throw new Error('Nutrition plan not found.');
       const existing = snap.data() as NutritionPlan;
       const now = new Date().toISOString();
+      const rawAssigned = Array.from(new Set((existing.assignedTraineeIds ?? []).filter(Boolean)));
+      const canonicalAssigned: string[] = [];
+      const seenAssigned = new Set<string>();
+      const profileDocIdsToSync: string[] = [];
+      if (statusForFn === 'approved' && actor.user.role === 'admin') {
+        for (const tid of rawAssigned) {
+          const traineeSnap = await getDoc(doc(db, 'traineeProfiles', tid));
+          if (traineeSnap.exists()) {
+            const profile = traineeSnap.data() as Trainee;
+            const authId = traineeSnap.id || profile?.uid || tid;
+            if (!seenAssigned.has(authId)) {
+              seenAssigned.add(authId);
+              canonicalAssigned.push(authId);
+              profileDocIdsToSync.push(traineeSnap.id);
+            }
+          } else if (!seenAssigned.has(tid)) {
+            seenAssigned.add(tid);
+            canonicalAssigned.push(tid);
+          }
+        }
+      } else {
+        canonicalAssigned.push(...rawAssigned);
+      }
 
       const batch = writeBatch(db);
       batch.update(planRef, {
@@ -1644,9 +1695,33 @@ export const firebaseNutritionPlanService = {
                 : 'Administrator Sign-Off')
             : null,
         approvedAt: statusForFn === 'approved' ? now : null,
+        ...(statusForFn === 'approved' ? { assignedTraineeIds: canonicalAssigned } : {}),
         updatedAt: now,
         updatedBy: actor.user.id,
       });
+
+      if (statusForFn === 'approved') {
+        for (const docId of profileDocIdsToSync) {
+          batch.update(doc(db, 'traineeProfiles', docId), {
+            currentNutritionPlanId: planId,
+            updatedAt: now,
+            updatedBy: actor.user.id,
+          });
+        }
+        for (const tid of canonicalAssigned) {
+          const notifRef = doc(collection(db, 'notifications'));
+          batch.set(notifRef, {
+            id: notifRef.id,
+            userId: tid,
+            title: 'Nutrition plan approved',
+            message: `"${existing.name}" has been approved and is ready to view.`,
+            type: 'success',
+            isRead: false,
+            createdAt: now,
+            link: '/trainee/nutrition',
+          });
+        }
+      }
 
       const auditRef = doc(collection(db, 'auditLogs'));
       batch.set(auditRef, {
@@ -1657,7 +1732,10 @@ export const firebaseNutritionPlanService = {
         targetCollection: 'nutritionPlans',
         targetId: planId,
         summary: `Nutrition plan status changed to ${statusForFn}.`,
-        metadata: { approvalStatus: statusForFn },
+        metadata: {
+          approvalStatus: statusForFn,
+          assignedCount: canonicalAssigned.length,
+        },
         createdAt: now,
       });
 
