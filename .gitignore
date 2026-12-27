@@ -12,6 +12,7 @@ backend/functions/lib/
 *-firebase-adminsdk-*.json
 
 # Local Firebase state & debug logs
+.firebase/
 backend/.firebaserc
 backend/firestore-debug.log
 firestore-debug.log

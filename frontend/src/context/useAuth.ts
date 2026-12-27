@@ -7,8 +7,17 @@ export interface AuthContextValue {
   isAuthenticated: boolean;
   isDemoMode: boolean;
   authInitializing: boolean;
-  login: (email: string, password: string, rememberMe: boolean) => Promise<AuthSession>;
-  loginWithGoogle: (rememberMe: boolean, roleHint?: UserRole) => Promise<AuthSession>;
+  login: (
+    email: string,
+    password: string,
+    rememberMe: boolean,
+    expectedRole?: UserRole
+  ) => Promise<AuthSession>;
+  loginWithGoogle: (
+    rememberMe: boolean,
+    roleHint?: UserRole,
+    expectedRole?: UserRole
+  ) => Promise<AuthSession>;
   demoLogin: (role: UserRole, specificUserId?: string) => Promise<AuthSession>;
   logout: () => Promise<void>;
   sendPasswordReset: (email: string) => Promise<void>;

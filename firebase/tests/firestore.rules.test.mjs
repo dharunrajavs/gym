@@ -754,4 +754,67 @@ describe('PulseTrack Firestore Security Rules', () => {
       })
     );
   });
+
+  it('prevents trainees from spoofing notification target userId values', async () => {
+    const trainee1Db = testEnv.authenticatedContext('trainee-1', { role: 'trainee' }).firestore();
+
+    // Trainee can notify self and own assigned trainer
+    await assertSucceeds(
+      setDoc(doc(trainee1Db, 'notifications', 'notif-self'), {
+        id: 'notif-self',
+        userId: 'trainee-1',
+        title: 'Reminder',
+        message: 'Self reminder',
+        type: 'info',
+        isRead: false,
+        createdAt: '2026-12-27T00:00:00Z',
+      })
+    );
+    await assertSucceeds(
+      setDoc(doc(trainee1Db, 'notifications', 'notif-own-trainer'), {
+        id: 'notif-own-trainer',
+        userId: 'trainer-1',
+        title: 'Workout completed',
+        message: 'Finished session',
+        type: 'success',
+        isRead: false,
+        createdAt: '2026-12-27T00:00:00Z',
+      })
+    );
+
+    // Trainee cannot spoof notifications for other trainees, unassigned trainers, or admins
+    await assertFails(
+      setDoc(doc(trainee1Db, 'notifications', 'notif-spoof-trainee'), {
+        id: 'notif-spoof-trainee',
+        userId: 'trainee-4',
+        title: 'Spoof',
+        message: 'Fake alert',
+        type: 'warning',
+        isRead: false,
+        createdAt: '2026-12-27T00:00:00Z',
+      })
+    );
+    await assertFails(
+      setDoc(doc(trainee1Db, 'notifications', 'notif-spoof-trainer'), {
+        id: 'notif-spoof-trainer',
+        userId: 'trainer-2',
+        title: 'Spoof',
+        message: 'Fake alert',
+        type: 'warning',
+        isRead: false,
+        createdAt: '2026-12-27T00:00:00Z',
+      })
+    );
+    await assertFails(
+      setDoc(doc(trainee1Db, 'notifications', 'notif-spoof-admin'), {
+        id: 'notif-spoof-admin',
+        userId: 'admin-1',
+        title: 'Spoof',
+        message: 'Fake alert',
+        type: 'warning',
+        isRead: false,
+        createdAt: '2026-12-27T00:00:00Z',
+      })
+    );
+  });
 });

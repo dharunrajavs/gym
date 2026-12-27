@@ -272,9 +272,13 @@ export function TraineeDashboard() {
     const currentPlanId = trainee?.currentWorkoutPlanId;
     return workoutPlanService.subscribe(
       (next) => {
+        const assigned = next.filter((wp) =>
+          wp.assignedTraineeIds.some((id) => traineeIdSet.has(id))
+        );
         setWorkoutPlan(
-          next.find((wp) => wp.id === currentPlanId) ??
-            next.find((wp) => wp.assignedTraineeIds.some((id) => traineeIdSet.has(id))) ??
+          assigned.find((wp) => wp.id === currentPlanId) ??
+            assigned[0] ??
+            next.find((wp) => wp.id === currentPlanId) ??
             null
         );
       },
@@ -289,9 +293,13 @@ export function TraineeDashboard() {
     const currentNutritionId = trainee?.currentNutritionPlanId;
     const unsubNutrition = nutritionPlanService.subscribe(
       (next) => {
+        const assigned = next.filter((np) =>
+          np.assignedTraineeIds.some((id) => traineeIdSet.has(id))
+        );
         setNutritionPlan(
-          next.find((np) => np.id === currentNutritionId) ??
-            next.find((np) => np.assignedTraineeIds.some((id) => traineeIdSet.has(id))) ??
+          assigned.find((np) => np.id === currentNutritionId) ??
+            assigned[0] ??
+            next.find((np) => np.id === currentNutritionId) ??
             null
         );
       },
@@ -501,8 +509,7 @@ export function TraineeDashboard() {
       const rankDiff = STATUS_PRIORITY[a.status] - STATUS_PRIORITY[b.status];
       if (aActive === 0 && rankDiff !== 0) return rankDiff;
       return `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`);
-    })
-    .slice(0, 4);
+    });
 
   const chartData = [...measurements]
     .sort((a, b) => a.measurementDate.localeCompare(b.measurementDate))
@@ -875,9 +882,24 @@ export function TraineeDashboard() {
             </Link>
           </div>
           {upcomingSchedule.length === 0 ? (
-            <EmptyState title="No upcoming sessions" description="Check back with your trainer." />
+            workoutPlan ? (
+              <div className="space-y-2.5 rounded-xl border border-emerald-500/25 bg-emerald-950/15 p-3.5 text-xs">
+                <p className="font-semibold text-zinc-100">{workoutPlan.name}</p>
+                <p className="text-zinc-400">
+                  Assigned plan ({workoutPlan.exercises.length} exercise(s)) — no time slot scheduled yet.
+                </p>
+                <Link
+                  to="/trainee/workouts"
+                  className="inline-block font-medium text-red-400 hover:underline"
+                >
+                  Open Workouts →
+                </Link>
+              </div>
+            ) : (
+              <EmptyState title="No upcoming sessions" description="Check back with your trainer." />
+            )
           ) : (
-            <div className="space-y-3">
+            <div className="max-h-96 space-y-3 overflow-y-auto pr-1">
               {upcomingSchedule.map((item) => {
                 const rawItem = schedules.find((s) => s.id === item.id) ?? item;
                 return (

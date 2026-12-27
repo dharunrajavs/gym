@@ -37,7 +37,7 @@ import {
   INITIAL_WORKOUT_PLANS,
 } from './mockData';
 
-const STORAGE_KEY = 'pulsetrack_mock_db_v2';
+const STORAGE_KEY = 'pulsetrack_mock_db_v4';
 export const MOCK_DB_UPDATED_EVENT = 'pulsetrack:mock-db-updated';
 
 function normalizeTraineeLink(t: Trainee): Trainee {

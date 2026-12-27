@@ -509,6 +509,20 @@ export interface FastApiProgressResponse {
   trend_summary: string;
   review_flags: FastApiReviewFlag[];
   suggested_trainer_actions: string[];
+  generative_ai_output?: GenerativeAiOutput;
+}
+
+export interface GenerativeAiOutput {
+  overall_summary: string;
+  main_findings: string[];
+  progress_explanation: string;
+  potential_issues: string[];
+  follow_up_suggestions: string[];
+  data_limitations: string[];
+  provider: 'gemini' | 'deterministic_fallback';
+  model: string | null;
+  fallback_reason: string | null;
+  disclaimer: string;
 }
 
 export interface MealAdherenceSummary {

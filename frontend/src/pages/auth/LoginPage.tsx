@@ -177,7 +177,12 @@ export function LoginPage() {
   const onSubmit = async (values: LoginFormValues) => {
     setAuthError(null);
     try {
-      const session = await login(values.email, values.password, values.rememberMe);
+      const session = await login(
+        values.email,
+        values.password,
+        values.rememberMe,
+        selectedRole
+      );
       if (!IS_MOCK_DATA_MODE && values.rememberMe) {
         saveRememberedRoleEmail(session.user.role, session.user.email);
       }
@@ -228,7 +233,7 @@ export function LoginPage() {
     setGoogleLoading(true);
     try {
       const rememberMe = getValues('rememberMe');
-      const session = await loginWithGoogle(rememberMe, selectedRole);
+      const session = await loginWithGoogle(rememberMe, selectedRole, selectedRole);
       if (!IS_MOCK_DATA_MODE && rememberMe) {
         saveRememberedRoleEmail(session.user.role, session.user.email);
       }
@@ -411,7 +416,7 @@ export function LoginPage() {
               leftAdornment={<Mail className="h-4 w-4" />}
               error={errors.email?.message}
               required
-              {...register('email')}
+              {...register('email', { onChange: () => setAuthError(null) })}
             />
 
             <Input
@@ -432,7 +437,7 @@ export function LoginPage() {
               }
               error={errors.password?.message}
               required
-              {...register('password')}
+              {...register('password', { onChange: () => setAuthError(null) })}
             />
 
             <div className="flex items-center justify-between">
@@ -447,7 +452,11 @@ export function LoginPage() {
 
               <button
                 type="button"
-                onClick={() => setForgotOpen(true)}
+                onClick={() => {
+                  setAuthError(null);
+                  forgotForm.setValue('email', getValues('email').trim());
+                  setForgotOpen(true);
+                }}
                 className="text-sm font-medium text-red-400 hover:text-red-300 cursor-pointer"
               >
                 Forgot password?
@@ -463,29 +472,11 @@ export function LoginPage() {
             </div>
           )}
 
-          {!IS_MOCK_DATA_MODE &&
-            typeof window !== 'undefined' &&
-            window.location.hostname === '127.0.0.1' && (
-              <div
-                role="alert"
-                className="rounded-xl border border-amber-500/30 bg-amber-950/30 px-3.5 py-2.5 text-xs text-amber-200"
-              >
-                Google Sign-In requires <code>localhost</code> (<code>127.0.0.1</code> is not in Firebase Authorized Domains).{' '}
-                <a
-                  href={`http://localhost:${window.location.port || '5173'}/login`}
-                  className="font-semibold underline text-amber-100 hover:text-white"
-                >
-                  Open localhost login
-                </a>
-              </div>
-            )}
-
           <Button
             type="submit"
             className="w-full"
             size="lg"
             isLoading={isSubmitting}
-            disabled={googleLoading}
             rightIcon={<ArrowRight className="h-4 w-4" />}
           >
             Sign in as{' '}
@@ -493,27 +484,23 @@ export function LoginPage() {
           </Button>
 
           <div className="relative flex items-center py-1">
-            <div className="grow border-t border-zinc-800" />
-            <span className="mx-3 shrink-0 text-xs font-medium uppercase tracking-wider text-zinc-500">
-              Or
+            <div className="flex-grow border-t border-zinc-800" />
+            <span className="mx-3 shrink-0 text-[11px] font-medium uppercase tracking-wider text-zinc-500">
+              or
             </span>
-            <div className="grow border-t border-zinc-800" />
+            <div className="flex-grow border-t border-zinc-800" />
           </div>
 
           <Button
             type="button"
             variant="outline"
+            className="w-full"
             size="lg"
-            className="w-full border-zinc-800 bg-zinc-900/90 text-zinc-100 hover:border-zinc-700 hover:bg-zinc-900"
             isLoading={googleLoading}
-            disabled={isSubmitting || !firebaseReady}
+            disabled={!firebaseReady}
             onClick={() => void handleGoogleLogin()}
             leftIcon={
-              <svg
-                className="h-4 w-4"
-                viewBox="0 0 24 24"
-                aria-hidden="true"
-              >
+              <svg className="h-4 w-4" viewBox="0 0 24 24" aria-hidden="true">
                 <path
                   fill="#EA4335"
                   d="M12 10.2v3.9h5.45c-.24 1.25-.95 2.31-2.02 3.02l3.27 2.54c1.91-1.76 3.01-4.35 3.01-7.43 0-.72-.06-1.41-.19-2.03H12z"
@@ -540,6 +527,18 @@ export function LoginPage() {
             Continue with Google
           </Button>
           </form>
+
+          {!IS_MOCK_DATA_MODE && firebaseReady && (
+            <div className="rounded-xl border border-zinc-800 bg-zinc-900/70 p-3.5 text-xs text-zinc-400 space-y-1.5">
+              <p className="font-semibold text-zinc-200">Live Database Sign-In (Firebase)</p>
+              <p className="leading-relaxed">
+                Select the account&apos;s matching role above, then sign in with your registered email/password or click <strong>Continue with Google</strong> for Google-linked accounts. If a Google-only account needs password login, use <strong>Forgot password?</strong> to set one.
+              </p>
+              <p className="text-[11px] text-zinc-500">
+                Local mock credentials (<code>demo-password</code>) are disabled while connected to Firebase (<code>VITE_USE_MOCK_DATA=false</code>).
+              </p>
+            </div>
+          )}
 
           {/* Demo Testing Mode (Mock/Dev Only) */}
           {IS_MOCK_DATA_MODE && (
@@ -636,8 +635,8 @@ export function LoginPage() {
       <Modal
         isOpen={forgotOpen}
         onClose={() => setForgotOpen(false)}
-        title="Reset password"
-        description="Enter your registered email address. In production, the backend API dispatches a secure reset link."
+        title="Reset / set password"
+        description="Enter your registered email address to receive a Firebase password reset link."
         size="sm"
       >
         <form onSubmit={forgotForm.handleSubmit(handleForgotSubmit)} className="space-y-4">

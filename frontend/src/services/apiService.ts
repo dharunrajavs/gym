@@ -26,6 +26,7 @@ import type {
 } from '../types';
 import { calculateBmi, formatTimeRange12Hour, normalizePhoneNumber } from '../utils/formatters';
 import {
+  normalizeTraineeEmail,
   resolveEffectiveScheduleStatus,
   validateScheduleSlot,
   validateStatusTransition,
@@ -110,9 +111,11 @@ export const authService = {
     }
 
     const db = getMockDb();
-    const emailLower = payload.email.trim().toLowerCase();
+    const emailLower = normalizeTraineeEmail(payload.email);
     const allUsers: User[] = [db.admin, ...db.trainers, ...db.trainees];
-    const matched = allUsers.find((u) => u.email.toLowerCase() === emailLower);
+    const matched = allUsers.find(
+      (u) => normalizeTraineeEmail(u.email) === emailLower
+    );
 
     if (!matched || payload.password.length < 6) {
       await simulateLatency(null, 260);
@@ -346,7 +349,7 @@ export const traineeService = {
             if (!raw) return '';
             try {
               const parsed = JSON.parse(raw) as { user?: { email?: string } };
-              return parsed.user?.email?.trim().toLowerCase() ?? '';
+              return normalizeTraineeEmail(parsed.user?.email);
             } catch {
               return '';
             }
@@ -355,7 +358,7 @@ export const traineeService = {
     const found =
       db.trainees.find((t) => t.id === id || t.uid === id || t.userId === id) ??
       (callerEmail
-        ? db.trainees.find((t) => t.email.trim().toLowerCase() === callerEmail)
+        ? db.trainees.find((t) => normalizeTraineeEmail(t.email) === callerEmail)
         : undefined);
     if (!found) {
       await simulateLatency(null, 150);
@@ -697,19 +700,33 @@ export const workoutPlanService = {
     const idx = db.workoutPlans.findIndex((p) => p.id === planId);
     if (idx < 0) throw new Error('Workout plan not found.');
     const prevAssigned = new Set(db.workoutPlans[idx].assignedTraineeIds);
-    const uniqueIds = Array.from(new Set(traineeIds));
-    db.workoutPlans[idx].assignedTraineeIds = uniqueIds;
+    const matchedIds = new Set<string>();
+    const canonicalIds: string[] = [];
+    for (const rawId of traineeIds.filter(Boolean)) {
+      const trainee = db.trainees.find(
+        (t) => t.id === rawId || t.uid === rawId || t.userId === rawId
+      );
+      const canonical = trainee?.id || trainee?.uid || rawId;
+      if (!matchedIds.has(canonical)) {
+        matchedIds.add(canonical);
+        canonicalIds.push(canonical);
+      }
+    }
+    db.workoutPlans[idx].assignedTraineeIds = canonicalIds;
     db.trainees = db.trainees.map((t) => {
-      if (uniqueIds.includes(t.id)) {
+      const isAssigned = [t.id, t.uid, t.userId].some(
+        (candidate) => Boolean(candidate && matchedIds.has(candidate))
+      );
+      if (isAssigned) {
         return { ...t, currentWorkoutPlanId: planId };
       }
-      if (t.currentWorkoutPlanId === planId && !uniqueIds.includes(t.id)) {
+      if (t.currentWorkoutPlanId === planId && !isAssigned) {
         return { ...t, currentWorkoutPlanId: undefined };
       }
       return t;
     });
     const now = new Date().toISOString();
-    for (const tid of uniqueIds) {
+    for (const tid of canonicalIds) {
       if (!prevAssigned.has(tid)) {
         db.notifications.unshift({
           id: generateId('notif'),
@@ -843,19 +860,33 @@ export const nutritionPlanService = {
     const idx = db.nutritionPlans.findIndex((p) => p.id === planId);
     if (idx < 0) throw new Error('Nutrition plan not found.');
     const prevAssigned = new Set(db.nutritionPlans[idx].assignedTraineeIds);
-    const uniqueIds = Array.from(new Set(traineeIds.filter(Boolean)));
-    db.nutritionPlans[idx].assignedTraineeIds = uniqueIds;
+    const matchedIds = new Set<string>();
+    const canonicalIds: string[] = [];
+    for (const rawId of traineeIds.filter(Boolean)) {
+      const trainee = db.trainees.find(
+        (t) => t.id === rawId || t.uid === rawId || t.userId === rawId
+      );
+      const canonical = trainee?.id || trainee?.uid || rawId;
+      if (!matchedIds.has(canonical)) {
+        matchedIds.add(canonical);
+        canonicalIds.push(canonical);
+      }
+    }
+    db.nutritionPlans[idx].assignedTraineeIds = canonicalIds;
     db.trainees = db.trainees.map((t) => {
-      if (uniqueIds.includes(t.id) || (t.uid && uniqueIds.includes(t.uid))) {
+      const isAssigned = [t.id, t.uid, t.userId].some(
+        (candidate) => Boolean(candidate && matchedIds.has(candidate))
+      );
+      if (isAssigned) {
         return { ...t, currentNutritionPlanId: planId };
       }
-      if (t.currentNutritionPlanId === planId && !uniqueIds.includes(t.id)) {
+      if (t.currentNutritionPlanId === planId && !isAssigned) {
         return { ...t, currentNutritionPlanId: undefined };
       }
       return t;
     });
     const now = new Date().toISOString();
-    for (const tid of uniqueIds) {
+    for (const tid of canonicalIds) {
       if (!prevAssigned.has(tid)) {
         db.notifications.unshift({
           id: generateId('notif'),
@@ -1009,9 +1040,9 @@ export const scheduleService = {
     const trainee = db.trainees.find(
       (t) => t.id === input.traineeId || t.uid === input.traineeId || t.userId === input.traineeId
     );
-    const canonicalTraineeId = trainee?.uid || trainee?.id || input.traineeId;
+    const canonicalTraineeId = trainee?.id || trainee?.uid || input.traineeId;
     const normalizedTraineeEmail =
-      trainee?.email.trim().toLowerCase() ?? input.traineeEmail?.trim().toLowerCase();
+      normalizeTraineeEmail(trainee?.email) || normalizeTraineeEmail(input.traineeEmail);
     const now = new Date().toISOString();
     const created: WorkoutSchedule = {
       ...input,
@@ -1653,7 +1684,7 @@ export const mealLogService = {
     const matchedTrainee = db.trainees.find(
       (t) => t.id === input.traineeId || t.uid === input.traineeId || t.userId === input.traineeId
     );
-    const canonicalTraineeId = matchedTrainee?.uid || matchedTrainee?.id || input.traineeId;
+    const canonicalTraineeId = matchedTrainee?.id || matchedTrainee?.uid || input.traineeId;
     const now = new Date().toISOString();
     const created: MealLog = {
       ...input,
