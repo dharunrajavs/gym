@@ -265,6 +265,174 @@ class TestAnalyticsEngine(unittest.TestCase):
         self.assertTrue(len(trainee_res["cues"]["warmUp"]) >= 2)
         self.assertTrue(any(d["kind"] == "excuse_note" for d in trainee_res["drafts"]))
 
+    def test_gemini_explainer_missing_key_fallback(self):
+        from app.services.gemini_explainer import GeminiSettings, generate_ai_summary
+
+        today = date(2026, 12, 17)
+        p_start = today - timedelta(days=13)
+        res = run_trainee_analysis({
+            "trainee_id": "t-fb",
+            "period_start": p_start.isoformat(),
+            "period_end": today.isoformat(),
+            "reference_today": today.isoformat(),
+            "workout_schedule": make_schedule(p_start, 3),
+            "workout_logs": [],
+            "fitness_goals": [],
+            "measurement_history": [],
+            "progress_feedback": [],
+        })
+        ai = generate_ai_summary(
+            res,
+            settings=GeminiSettings(
+                api_key=None,
+                model="gemini-4-hydrogen",
+                timeout_seconds=5.0,
+                endpoint="https://example.invalid/interactions",
+            ),
+        )
+        self.assertEqual(ai["provider"], "deterministic_fallback")
+        self.assertEqual(ai["fallback_reason"], "missing_api_key")
+        self.assertIn("generative_ai_output", res)
+        self.assertIn("disclaimer", ai)
+        self.assertTrue(len(ai["main_findings"]) >= 2)
+
+    def test_gemini_explainer_success_and_invalid_json_fallback(self):
+        import json
+
+        from app.services.gemini_explainer import GeminiSettings, generate_ai_summary
+
+        today = date(2026, 12, 17)
+        p_start = today - timedelta(days=13)
+        settings = GeminiSettings(
+            api_key="test-key",
+            model="gemini-4-hydrogen",
+            timeout_seconds=5.0,
+            endpoint="https://example.invalid/interactions",
+        )
+        gemini_json = json.dumps({
+            "output_text": json.dumps({
+                "overall_summary": "Verified Gemini summary.",
+                "main_findings": ["All scheduled sessions accounted for."],
+                "progress_explanation": "Weight trend is stable.",
+                "potential_issues": [],
+                "follow_up_suggestions": ["Optional check-in with trainee."],
+                "data_limitations": [],
+            })
+        })
+
+        def ok_transport(_url, headers, _body, _timeout):
+            self.assertEqual(headers.get("x-goog-api-key"), "test-key")
+            return 200, gemini_json
+
+        res = run_trainee_analysis(
+            {
+                "trainee_id": "t-gem",
+                "period_start": p_start.isoformat(),
+                "period_end": today.isoformat(),
+                "reference_today": today.isoformat(),
+                "workout_schedule": make_schedule(p_start, 2),
+                "workout_logs": [],
+                "fitness_goals": [],
+                "measurement_history": [],
+                "progress_feedback": [],
+            },
+            summary_generator=lambda report: generate_ai_summary(
+                report, settings=settings, transport=ok_transport, max_retries=0
+            ),
+        )
+        self.assertEqual(res["generative_ai_output"]["provider"], "gemini")
+        self.assertIsNone(res["generative_ai_output"]["fallback_reason"])
+        self.assertEqual(res["trend_summary"], "Verified Gemini summary.")
+
+        bad_ai = generate_ai_summary(
+            res,
+            settings=settings,
+            transport=lambda _u, _h, _b, _t: (200, "{not-valid-json"),
+            max_retries=0,
+        )
+        self.assertEqual(bad_ai["provider"], "deterministic_fallback")
+        self.assertEqual(bad_ai["fallback_reason"], "invalid_json")
+
+        err_ai = generate_ai_summary(
+            res,
+            settings=settings,
+            transport=lambda _u, _h, _b, _t: (503, "unavailable"),
+            max_retries=0,
+        )
+        self.assertEqual(err_ai["provider"], "deterministic_fallback")
+        self.assertEqual(err_ai["fallback_reason"], "http_error")
+
+    def test_health_endpoint_metadata(self):
+        import os
+        from unittest.mock import patch
+
+        from app.routers.analytics import health
+
+        with patch.dict(os.environ, {"GEMINI_API_KEY": ""}, clear=False):
+            payload = health().model_dump()
+        self.assertEqual(payload["status"], "ok")
+        self.assertEqual(payload["service"], "pulsetrack-analytics")
+        self.assertFalse(payload["gemini_api_key_configured"])
+        self.assertNotIn("api_key", payload)
+
+    def test_analyze_progress_request_schema_validation(self):
+        from pydantic import ValidationError
+
+        from app.schemas.analytics import AnalyzeProgressRequest
+
+        # Missing required fields must fail validation (HTTP 422 in FastAPI)
+        with self.assertRaises(ValidationError):
+            AnalyzeProgressRequest.model_validate({})
+        with self.assertRaises(ValidationError):
+            AnalyzeProgressRequest.model_validate({"trainee_id": "   ", "period_start": "2026-12-01", "period_end": "2026-12-14"})
+        with self.assertRaises(ValidationError):
+            AnalyzeProgressRequest.model_validate({"trainee_id": "t-1", "period_start": "not-a-date", "period_end": "2026-12-14"})
+        with self.assertRaises(ValidationError):
+            AnalyzeProgressRequest.model_validate({"trainee_id": "t-1", "period_start": "2026-12-20", "period_end": "2026-12-14"})
+        with self.assertRaises(ValidationError):
+            AnalyzeProgressRequest.model_validate({
+                "trainee_id": "t-1",
+                "period_start": "2026-12-01",
+                "period_end": "2026-12-14",
+                "workout_logs": "not-a-list",
+            })
+
+        valid = AnalyzeProgressRequest.model_validate({
+            "trainee_id": " t-1 ",
+            "period_start": "2026-12-01",
+            "period_end": "2026-12-14",
+            "unexpected_extra": "dropped",
+        })
+        dumped = valid.model_dump()
+        self.assertEqual(dumped["trainee_id"], "t-1")
+        self.assertNotIn("unexpected_extra", dumped)
+        self.assertEqual(dumped["workout_logs"], [])
+
+    def test_verify_service_token_env_gating(self):
+        import os
+        from unittest.mock import patch
+
+        from fastapi import HTTPException
+
+        from app.routers.analytics import verify_service_token
+
+        # Local dev without token stays open
+        with patch.dict(os.environ, {"APP_ENV": "development", "AI_SERVICE_TOKEN": ""}, clear=False):
+            verify_service_token("")
+
+        # Configured token enforced with 401 on mismatch
+        with patch.dict(os.environ, {"APP_ENV": "development", "AI_SERVICE_TOKEN": "secret-tok"}, clear=False):
+            verify_service_token("secret-tok")
+            with self.assertRaises(HTTPException) as ctx:
+                verify_service_token("wrong-tok")
+            self.assertEqual(ctx.exception.status_code, 401)
+
+        # Non-local/production without token fails closed with 503
+        with patch.dict(os.environ, {"APP_ENV": "production", "AI_SERVICE_TOKEN": ""}, clear=False):
+            with self.assertRaises(HTTPException) as ctx:
+                verify_service_token("")
+            self.assertEqual(ctx.exception.status_code, 503)
+
 
 if __name__ == "__main__":
     unittest.main()

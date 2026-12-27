@@ -25,7 +25,6 @@ import {
   onSnapshot,
   orderBy,
   query,
-  serverTimestamp,
   setDoc,
   startAfter,
   updateDoc,
@@ -36,7 +35,6 @@ import type { DocumentData, QueryConstraint, QueryDocumentSnapshot } from 'fireb
 import { httpsCallable } from 'firebase/functions';
 import type {
   AccountStatus,
-  ActivityFeedItem,
   ApprovalStatus,
   AuditLog,
   AuthSession,
@@ -109,7 +107,9 @@ function formatFirebaseError(err: unknown, fallback: string): Error {
       case 'auth/invalid-credential':
       case 'auth/wrong-password':
       case 'auth/user-not-found':
-        return new Error('Invalid email or password.');
+        return new Error(
+          'Invalid email or password. Double-check your credentials, or use Forgot password? to set or reset your password.'
+        );
       case 'auth/user-disabled':
         return new Error('This account has been deactivated. Contact an administrator.');
       case 'auth/email-already-in-use':
@@ -128,10 +128,15 @@ function formatFirebaseError(err: unknown, fallback: string): Error {
         return new Error(
           'Google Sign-In is not enabled in Firebase Authentication yet. Enable Google under Firebase Console → Authentication → Sign-in method.'
         );
-      case 'auth/unauthorized-domain':
+      case 'auth/unauthorized-domain': {
+        const port =
+          typeof window !== 'undefined' && window.location.port
+            ? `:${window.location.port}`
+            : ':5173';
         return new Error(
-          'This domain is not authorized for Google Sign-In. Open http://localhost:5173/login (localhost is authorized) or add this host in Firebase Console → Authentication → Settings → Authorized domains.'
+          `This domain is not authorized for Google Sign-In. Open http://localhost${port}/login (localhost is authorized) or add this host in Firebase Console → Authentication → Settings → Authorized domains.`
         );
+      }
       case 'auth/account-exists-with-different-credential':
         return new Error(
           'An account with this email already exists using another sign-in method. Sign in with your email and password.'
@@ -162,7 +167,9 @@ function parseRoleClaim(rawRole: unknown, fallbackRole?: UserRole): UserRole {
   return fallbackRole ?? 'trainee';
 }
 
-export async function resolveCurrentFirebaseUser(): Promise<AuthSession | null> {
+export async function resolveCurrentFirebaseUser(
+  options: { requireUserDoc?: boolean } = {}
+): Promise<AuthSession | null> {
   const auth = getFirebaseAuth();
   const fbUser = auth.currentUser;
   if (!fbUser) return null;
@@ -178,8 +185,22 @@ export async function resolveCurrentFirebaseUser(): Promise<AuthSession | null> 
     getDoc(doc(db, 'users', fbUser.uid)),
   ]);
 
+  const claimRole = tokenRes.claims.role;
+  const hasClaimRole =
+    claimRole === 'admin' ||
+    claimRole === 'trainer' ||
+    claimRole === 'trainee' ||
+    claimRole === 'nutrition_professional';
+
+  if (options.requireUserDoc && !userSnap.exists() && !hasClaimRole) {
+    await signOut(auth).catch(() => {});
+    throw new Error(
+      `Account profile is missing in Firestore (users/${fbUser.uid}). Contact an administrator to finish provisioning this account.`
+    );
+  }
+
   const userData = userSnap.exists() ? (userSnap.data() as Partial<User>) : undefined;
-  const role = parseRoleClaim(tokenRes.claims.role, userData?.role);
+  const role = parseRoleClaim(claimRole, userData?.role);
 
   const user: User = {
     id: fbUser.uid,
@@ -307,7 +328,7 @@ export const firebaseAuthService = {
         rememberMe ? browserLocalPersistence : browserSessionPersistence
       );
       await signInWithEmailAndPassword(auth, email.trim(), password);
-      const session = await resolveCurrentFirebaseUser();
+      const session = await resolveCurrentFirebaseUser({ requireUserDoc: true });
       if (!session) {
         throw new Error('Unable to load user profile after sign-in.');
       }
@@ -479,9 +500,11 @@ export const firebaseTraineeService = {
       if (role === 'trainer' && uid) {
         constraints.push(where('assignedTrainerId', '==', uid));
       }
-      constraints.push(orderBy('createdAt', 'desc'));
+      // Sort client-side so profiles missing createdAt are never silently omitted.
       const res = await fetchCollection<Trainee>('traineeProfiles', constraints, 100);
-      return res.items;
+      return [...res.items].sort((a, b) =>
+        (b.createdAt ?? '').localeCompare(a.createdAt ?? '')
+      );
     } catch (err) {
       throw formatFirebaseError(err, 'Failed to fetch trainees from Firestore.');
     }
@@ -1041,57 +1064,165 @@ export const firebaseWorkoutPlanService = {
   async assignToTrainees(planId: string, traineeIds: string[]): Promise<WorkoutPlan> {
     try {
       const db = getFirebaseDb();
+      const actor = await resolveCurrentFirebaseUser();
+      if (!actor || (actor.user.role !== 'admin' && actor.user.role !== 'trainer')) {
+        throw new Error('Only administrators and trainers can assign workout plans.');
+      }
+
       const planRef = doc(db, 'workoutPlans', planId);
       const planSnap = await getDoc(planRef);
       if (!planSnap.exists()) throw new Error('Workout plan not found.');
       const existing = planSnap.data() as WorkoutPlan;
       const prevAssigned = existing.assignedTraineeIds ?? [];
-
       const uniqueTraineeIds = Array.from(new Set(traineeIds.filter(Boolean)));
-      const canonicalIds: string[] = [];
-      for (const tid of uniqueTraineeIds) {
-        const traineeSnap = await getDoc(doc(db, 'traineeProfiles', tid));
-        if (!traineeSnap.exists()) {
-          throw new Error(`Trainee profile "${tid}" was not found in Firestore.`);
-        }
-        canonicalIds.push(traineeSnap.id);
-      }
-
-      const batch = writeBatch(db);
       const now = new Date().toISOString();
-      batch.update(planRef, {
-        assignedTraineeIds: canonicalIds,
-        updatedAt: now,
-      });
+      const batch = writeBatch(db);
 
-      for (const tid of canonicalIds) {
-        batch.update(doc(db, 'traineeProfiles', tid), {
-          currentWorkoutPlanId: planId,
+      let canonicalIds: string[];
+      if (actor.user.role === 'trainer') {
+        const ownRes = await fetchCollection<Trainee>(
+          'traineeProfiles',
+          [where('assignedTrainerId', '==', actor.user.id)],
+          100
+        );
+        const ownByKey = new Map<string, Trainee>();
+        const ownKeys = new Set<string>();
+        for (const t of ownRes.items) {
+          ownByKey.set(t.id, t);
+          ownKeys.add(t.id);
+          if (t.uid) {
+            ownByKey.set(t.uid, t);
+            ownKeys.add(t.uid);
+          }
+          if (t.userId) {
+            ownByKey.set(t.userId, t);
+            ownKeys.add(t.userId);
+          }
+        }
+
+        const preservedOtherIds = prevAssigned.filter((oldId) => !ownKeys.has(oldId));
+        const selectedOwn: Array<{ profileDocId: string; authId: string }> = [];
+        const seenAuthIds = new Set<string>();
+        for (const tid of uniqueTraineeIds) {
+          const own = ownByKey.get(tid);
+          if (!own) {
+            if (preservedOtherIds.includes(tid)) continue;
+            throw new Error('You can only assign plans to trainees assigned to you.');
+          }
+          const authId = own.id || own.uid || tid;
+          if (!seenAuthIds.has(authId)) {
+            seenAuthIds.add(authId);
+            selectedOwn.push({ profileDocId: own.id, authId });
+          }
+        }
+
+        const selectedOwnAuthIds = new Set(selectedOwn.map((t) => t.authId));
+        const selectedOwnDocIds = new Set(selectedOwn.map((t) => t.profileDocId));
+        canonicalIds = Array.from(new Set([...preservedOtherIds, ...selectedOwnAuthIds]));
+
+        batch.update(planRef, {
+          assignedTraineeIds: canonicalIds,
           updatedAt: now,
+          updatedBy: actor.user.id,
         });
-      }
-      for (const oldTid of prevAssigned) {
-        if (!canonicalIds.includes(oldTid)) {
-          batch.update(doc(db, 'traineeProfiles', oldTid), {
-            currentWorkoutPlanId: null,
+
+        for (const { profileDocId, authId } of selectedOwn) {
+          batch.update(doc(db, 'traineeProfiles', profileDocId), {
+            currentWorkoutPlanId: planId,
             updatedAt: now,
+            updatedBy: actor.user.id,
+          });
+          if (!prevAssigned.includes(authId) && !prevAssigned.includes(profileDocId)) {
+            const notifRef = doc(collection(db, 'notifications'));
+            batch.set(notifRef, {
+              id: notifRef.id,
+              userId: authId,
+              title: 'Workout plan assigned',
+              message: `You were assigned "${existing.name}".`,
+              type: 'info',
+              isRead: false,
+              createdAt: now,
+              link: '/trainee/workouts',
+            });
+          }
+        }
+
+        for (const own of ownRes.items) {
+          const wasAssigned =
+            prevAssigned.includes(own.id) ||
+            Boolean(own.uid && prevAssigned.includes(own.uid)) ||
+            Boolean(own.userId && prevAssigned.includes(own.userId));
+          const stillAssigned =
+            selectedOwnDocIds.has(own.id) ||
+            selectedOwnAuthIds.has(own.id) ||
+            Boolean(own.uid && selectedOwnAuthIds.has(own.uid));
+          if (wasAssigned && !stillAssigned && own.currentWorkoutPlanId === planId) {
+            batch.update(doc(db, 'traineeProfiles', own.id), {
+              currentWorkoutPlanId: null,
+              updatedAt: now,
+              updatedBy: actor.user.id,
+            });
+          }
+        }
+      } else {
+        const resolvedTrainees: Array<{ profileDocId: string; authId: string }> = [];
+        const seenAuthIds = new Set<string>();
+        for (const tid of uniqueTraineeIds) {
+          const traineeSnap = await getDoc(doc(db, 'traineeProfiles', tid));
+          if (!traineeSnap.exists()) {
+            throw new Error(`Trainee profile "${tid}" was not found in Firestore.`);
+          }
+          const profile = traineeSnap.data() as Trainee;
+          // Authoritative Firestore doc ID (=== Firebase Auth UID) takes precedence over any legacy uid field.
+          const authId = traineeSnap.id || profile?.uid || tid;
+          if (!seenAuthIds.has(authId)) {
+            seenAuthIds.add(authId);
+            resolvedTrainees.push({ profileDocId: traineeSnap.id, authId });
+          }
+        }
+        canonicalIds = resolvedTrainees.map((t) => t.authId);
+        const assignedProfileDocIds = new Set(resolvedTrainees.map((t) => t.profileDocId));
+
+        batch.update(planRef, {
+          assignedTraineeIds: canonicalIds,
+          updatedAt: now,
+          updatedBy: actor.user.id,
+        });
+
+        for (const { profileDocId } of resolvedTrainees) {
+          batch.update(doc(db, 'traineeProfiles', profileDocId), {
+            currentWorkoutPlanId: planId,
+            updatedAt: now,
+            updatedBy: actor.user.id,
           });
         }
-      }
+        for (const oldTid of prevAssigned) {
+          if (!canonicalIds.includes(oldTid) && !assignedProfileDocIds.has(oldTid)) {
+            const oldSnap = await getDoc(doc(db, 'traineeProfiles', oldTid));
+            if (oldSnap.exists()) {
+              batch.update(doc(db, 'traineeProfiles', oldSnap.id), {
+                currentWorkoutPlanId: null,
+                updatedAt: now,
+                updatedBy: actor.user.id,
+              });
+            }
+          }
+        }
 
-      for (const tid of canonicalIds) {
-        if (!prevAssigned.includes(tid)) {
-          const notifRef = doc(collection(db, 'notifications'));
-          batch.set(notifRef, {
-            id: notifRef.id,
-            userId: tid,
-            title: 'Workout plan assigned',
-            message: `You were assigned "${existing.name}".`,
-            type: 'info',
-            isRead: false,
-            createdAt: now,
-            link: '/trainee/workouts',
-          });
+        for (const tid of canonicalIds) {
+          if (!prevAssigned.includes(tid)) {
+            const notifRef = doc(collection(db, 'notifications'));
+            batch.set(notifRef, {
+              id: notifRef.id,
+              userId: tid,
+              title: 'Workout plan assigned',
+              message: `You were assigned "${existing.name}".`,
+              type: 'info',
+              isRead: false,
+              createdAt: now,
+              link: '/trainee/workouts',
+            });
+          }
         }
       }
 
@@ -1202,10 +1333,15 @@ export const firebaseNutritionPlanService = {
     try {
       const constraints: QueryConstraint[] = [];
       if (role === 'trainee' && uid) {
-        constraints.push(where('assignedTraineeIds', 'array-contains', uid));
+        constraints.push(
+          where('assignedTraineeIds', 'array-contains', uid),
+          where('approvalStatus', '==', 'approved')
+        );
       }
       const res = await fetchCollection<NutritionPlan>('nutritionPlans', constraints, 100);
-      return res.items;
+      return role === 'trainee'
+        ? res.items.filter((p) => (p.approvalStatus ?? '').trim().toLowerCase() === 'approved')
+        : res.items;
     } catch (err) {
       throw formatFirebaseError(err, 'Failed to fetch nutrition plans.');
     }
@@ -1220,16 +1356,25 @@ export const firebaseNutritionPlanService = {
     const db = getFirebaseDb();
     const constraints: QueryConstraint[] = [];
     if (role === 'trainee' && uid) {
-      constraints.push(where('assignedTraineeIds', 'array-contains', uid));
+      constraints.push(
+        where('assignedTraineeIds', 'array-contains', uid),
+        where('approvalStatus', '==', 'approved')
+      );
     }
     const q = query(collection(db, 'nutritionPlans'), ...constraints, limit(100));
     return onSnapshot(
       q,
       (snap) => {
-        const items = snap.docs.map((d) => ({
-          ...(d.data() as NutritionPlan),
-          id: d.id,
-        }));
+        const items = snap.docs
+          .map((d) => ({
+            ...(d.data() as NutritionPlan),
+            id: d.id,
+          }))
+          .filter(
+            (p) =>
+              role !== 'trainee' ||
+              (p.approvalStatus ?? '').trim().toLowerCase() === 'approved'
+          );
         onData(items);
       },
       (err) => {
@@ -1246,8 +1391,12 @@ export const firebaseNutritionPlanService = {
       const db = getFirebaseDb();
       const ref = doc(collection(db, 'nutritionPlans'));
       const now = new Date().toISOString();
+      const normalizedStatus = (input.approvalStatus ?? 'pending_review')
+        .trim()
+        .toLowerCase() as ApprovalStatus;
       const payload: NutritionPlan = stripUndefinedDeep({
         ...input,
+        approvalStatus: normalizedStatus,
         id: ref.id,
         createdById: actorUid ?? input.createdById,
         createdAt: now,
@@ -1265,10 +1414,20 @@ export const firebaseNutritionPlanService = {
     try {
       const db = getFirebaseDb();
       const now = new Date().toISOString();
+      const normalizedUpdates: Partial<NutritionPlan> = {
+        ...updates,
+        ...(updates.approvalStatus
+          ? {
+              approvalStatus: updates.approvalStatus
+                .trim()
+                .toLowerCase() as ApprovalStatus,
+            }
+          : {}),
+      };
       await updateDoc(
         doc(db, 'nutritionPlans', id),
         stripUndefinedDeep({
-          ...updates,
+          ...normalizedUpdates,
           updatedAt: now,
           ...(actorUid ? { updatedBy: actorUid } : {}),
         })
@@ -1283,54 +1442,171 @@ export const firebaseNutritionPlanService = {
   async assignToTrainees(planId: string, traineeIds: string[]): Promise<NutritionPlan> {
     try {
       const db = getFirebaseDb();
+      const actor = await resolveCurrentFirebaseUser();
+      if (
+        !actor ||
+        (actor.user.role !== 'admin' &&
+          actor.user.role !== 'trainer' &&
+          actor.user.role !== 'nutrition_professional')
+      ) {
+        throw new Error('You do not have permission to assign nutrition plans.');
+      }
+
       const planRef = doc(db, 'nutritionPlans', planId);
       const snap = await getDoc(planRef);
       if (!snap.exists()) throw new Error('Nutrition plan not found.');
       const existing = snap.data() as NutritionPlan;
       const prevAssigned = existing.assignedTraineeIds ?? [];
-
       const uniqueTraineeIds = Array.from(new Set(traineeIds.filter(Boolean)));
-      const canonicalIds: string[] = [];
-      for (const tid of uniqueTraineeIds) {
-        const traineeSnap = await getDoc(doc(db, 'traineeProfiles', tid));
-        if (!traineeSnap.exists()) {
-          throw new Error(`Trainee profile "${tid}" was not found in Firestore.`);
-        }
-        canonicalIds.push(traineeSnap.id);
-      }
-
-      const batch = writeBatch(db);
       const now = new Date().toISOString();
-      batch.update(planRef, {
-        assignedTraineeIds: canonicalIds,
-        updatedAt: now,
-      });
+      const batch = writeBatch(db);
 
-      for (const tid of canonicalIds) {
-        batch.update(doc(db, 'traineeProfiles', tid), {
-          currentNutritionPlanId: planId,
-          updatedAt: now,
-        });
-        if (!prevAssigned.includes(tid)) {
-          const notifRef = doc(collection(db, 'notifications'));
-          batch.set(notifRef, {
-            id: notifRef.id,
-            userId: tid,
-            title: 'Nutrition plan assigned',
-            message: `You were assigned "${existing.name}".`,
-            type: 'info',
-            isRead: false,
-            createdAt: now,
-            link: '/trainee/nutrition',
-          });
+      let canonicalIds: string[];
+      if (actor.user.role === 'trainer') {
+        const ownRes = await fetchCollection<Trainee>(
+          'traineeProfiles',
+          [where('assignedTrainerId', '==', actor.user.id)],
+          100
+        );
+        const ownByKey = new Map<string, Trainee>();
+        const ownKeys = new Set<string>();
+        for (const t of ownRes.items) {
+          ownByKey.set(t.id, t);
+          ownKeys.add(t.id);
+          if (t.uid) {
+            ownByKey.set(t.uid, t);
+            ownKeys.add(t.uid);
+          }
+          if (t.userId) {
+            ownByKey.set(t.userId, t);
+            ownKeys.add(t.userId);
+          }
         }
-      }
-      for (const oldTid of prevAssigned) {
-        if (!canonicalIds.includes(oldTid)) {
-          batch.update(doc(db, 'traineeProfiles', oldTid), {
-            currentNutritionPlanId: null,
+
+        const preservedOtherIds = prevAssigned.filter((oldId) => !ownKeys.has(oldId));
+        const selectedOwn: Array<{ profileDocId: string; authId: string }> = [];
+        const seenAuthIds = new Set<string>();
+        for (const tid of uniqueTraineeIds) {
+          const own = ownByKey.get(tid);
+          if (!own) {
+            if (preservedOtherIds.includes(tid)) continue;
+            throw new Error('You can only assign plans to trainees assigned to you.');
+          }
+          const authId = own.id || own.uid || tid;
+          if (!seenAuthIds.has(authId)) {
+            seenAuthIds.add(authId);
+            selectedOwn.push({ profileDocId: own.id, authId });
+          }
+        }
+
+        const selectedOwnAuthIds = new Set(selectedOwn.map((t) => t.authId));
+        const selectedOwnDocIds = new Set(selectedOwn.map((t) => t.profileDocId));
+        canonicalIds = Array.from(new Set([...preservedOtherIds, ...selectedOwnAuthIds]));
+
+        batch.update(planRef, {
+          assignedTraineeIds: canonicalIds,
+          updatedAt: now,
+          updatedBy: actor.user.id,
+        });
+
+        for (const { profileDocId, authId } of selectedOwn) {
+          batch.update(doc(db, 'traineeProfiles', profileDocId), {
+            currentNutritionPlanId: planId,
             updatedAt: now,
+            updatedBy: actor.user.id,
           });
+          if (!prevAssigned.includes(authId) && !prevAssigned.includes(profileDocId)) {
+            const notifRef = doc(collection(db, 'notifications'));
+            batch.set(notifRef, {
+              id: notifRef.id,
+              userId: authId,
+              title: 'Nutrition plan assigned',
+              message: `You were assigned "${existing.name}".`,
+              type: 'info',
+              isRead: false,
+              createdAt: now,
+              link: '/trainee/nutrition',
+            });
+          }
+        }
+
+        for (const own of ownRes.items) {
+          const wasAssigned =
+            prevAssigned.includes(own.id) ||
+            Boolean(own.uid && prevAssigned.includes(own.uid)) ||
+            Boolean(own.userId && prevAssigned.includes(own.userId));
+          const stillAssigned =
+            selectedOwnDocIds.has(own.id) ||
+            selectedOwnAuthIds.has(own.id) ||
+            Boolean(own.uid && selectedOwnAuthIds.has(own.uid));
+          if (wasAssigned && !stillAssigned && own.currentNutritionPlanId === planId) {
+            batch.update(doc(db, 'traineeProfiles', own.id), {
+              currentNutritionPlanId: null,
+              updatedAt: now,
+              updatedBy: actor.user.id,
+            });
+          }
+        }
+      } else {
+        const resolvedTrainees: Array<{ profileDocId: string; authId: string }> = [];
+        const seenAuthIds = new Set<string>();
+        for (const tid of uniqueTraineeIds) {
+          const traineeSnap = await getDoc(doc(db, 'traineeProfiles', tid));
+          if (!traineeSnap.exists()) {
+            throw new Error(`Trainee profile "${tid}" was not found in Firestore.`);
+          }
+          const profile = traineeSnap.data() as Trainee;
+          // Authoritative Firestore doc ID (=== Firebase Auth UID) takes precedence over any legacy uid field.
+          const authId = traineeSnap.id || profile?.uid || tid;
+          if (!seenAuthIds.has(authId)) {
+            seenAuthIds.add(authId);
+            resolvedTrainees.push({ profileDocId: traineeSnap.id, authId });
+          }
+        }
+        canonicalIds = resolvedTrainees.map((t) => t.authId);
+        const assignedProfileDocIds = new Set(resolvedTrainees.map((t) => t.profileDocId));
+
+        batch.update(planRef, {
+          assignedTraineeIds: canonicalIds,
+          updatedAt: now,
+          updatedBy: actor.user.id,
+        });
+
+        for (const { profileDocId, authId } of resolvedTrainees) {
+          if (actor.user.role === 'admin') {
+            batch.update(doc(db, 'traineeProfiles', profileDocId), {
+              currentNutritionPlanId: planId,
+              updatedAt: now,
+              updatedBy: actor.user.id,
+            });
+          }
+          if (!prevAssigned.includes(authId)) {
+            const notifRef = doc(collection(db, 'notifications'));
+            batch.set(notifRef, {
+              id: notifRef.id,
+              userId: authId,
+              title: 'Nutrition plan assigned',
+              message: `You were assigned "${existing.name}".`,
+              type: 'info',
+              isRead: false,
+              createdAt: now,
+              link: '/trainee/nutrition',
+            });
+          }
+        }
+        if (actor.user.role === 'admin') {
+          for (const oldTid of prevAssigned) {
+            if (!canonicalIds.includes(oldTid) && !assignedProfileDocIds.has(oldTid)) {
+              const oldSnap = await getDoc(doc(db, 'traineeProfiles', oldTid));
+              if (oldSnap.exists()) {
+                batch.update(doc(db, 'traineeProfiles', oldSnap.id), {
+                  currentNutritionPlanId: null,
+                  updatedAt: now,
+                  updatedBy: actor.user.id,
+                });
+              }
+            }
+          }
         }
       }
 
@@ -1383,6 +1659,29 @@ export const firebaseNutritionPlanService = {
       if (!snap.exists()) throw new Error('Nutrition plan not found.');
       const existing = snap.data() as NutritionPlan;
       const now = new Date().toISOString();
+      const rawAssigned = Array.from(new Set((existing.assignedTraineeIds ?? []).filter(Boolean)));
+      const canonicalAssigned: string[] = [];
+      const seenAssigned = new Set<string>();
+      const profileDocIdsToSync: string[] = [];
+      if (statusForFn === 'approved' && actor.user.role === 'admin') {
+        for (const tid of rawAssigned) {
+          const traineeSnap = await getDoc(doc(db, 'traineeProfiles', tid));
+          if (traineeSnap.exists()) {
+            const profile = traineeSnap.data() as Trainee;
+            const authId = traineeSnap.id || profile?.uid || tid;
+            if (!seenAssigned.has(authId)) {
+              seenAssigned.add(authId);
+              canonicalAssigned.push(authId);
+              profileDocIdsToSync.push(traineeSnap.id);
+            }
+          } else if (!seenAssigned.has(tid)) {
+            seenAssigned.add(tid);
+            canonicalAssigned.push(tid);
+          }
+        }
+      } else {
+        canonicalAssigned.push(...rawAssigned);
+      }
 
       const batch = writeBatch(db);
       batch.update(planRef, {
@@ -1396,9 +1695,33 @@ export const firebaseNutritionPlanService = {
                 : 'Administrator Sign-Off')
             : null,
         approvedAt: statusForFn === 'approved' ? now : null,
+        ...(statusForFn === 'approved' ? { assignedTraineeIds: canonicalAssigned } : {}),
         updatedAt: now,
         updatedBy: actor.user.id,
       });
+
+      if (statusForFn === 'approved') {
+        for (const docId of profileDocIdsToSync) {
+          batch.update(doc(db, 'traineeProfiles', docId), {
+            currentNutritionPlanId: planId,
+            updatedAt: now,
+            updatedBy: actor.user.id,
+          });
+        }
+        for (const tid of canonicalAssigned) {
+          const notifRef = doc(collection(db, 'notifications'));
+          batch.set(notifRef, {
+            id: notifRef.id,
+            userId: tid,
+            title: 'Nutrition plan approved',
+            message: `"${existing.name}" has been approved and is ready to view.`,
+            type: 'success',
+            isRead: false,
+            createdAt: now,
+            link: '/trainee/nutrition',
+          });
+        }
+      }
 
       const auditRef = doc(collection(db, 'auditLogs'));
       batch.set(auditRef, {
@@ -1409,7 +1732,10 @@ export const firebaseNutritionPlanService = {
         targetCollection: 'nutritionPlans',
         targetId: planId,
         summary: `Nutrition plan status changed to ${statusForFn}.`,
-        metadata: { approvalStatus: statusForFn },
+        metadata: {
+          approvalStatus: statusForFn,
+          assignedCount: canonicalAssigned.length,
+        },
         createdAt: now,
       });
 
@@ -1450,7 +1776,7 @@ export const firebaseScheduleService = {
         constraints.push(where('traineeId', '==', uid));
       }
       // Sort client-side to avoid requiring composite index (traineeId/trainerId + date) on fresh deployments.
-      const res = await fetchCollection<WorkoutSchedule>('workoutSchedules', constraints, 150);
+      const res = await fetchCollection<WorkoutSchedule>('workoutSchedules', constraints, 500);
       return [...res.items].sort((a, b) =>
         `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`)
       );
@@ -1473,7 +1799,7 @@ export const firebaseScheduleService = {
       constraints.push(where('traineeId', '==', uid));
     }
     // Sort client-side to stay resilient if composite indexes are still building or undeployed.
-    const q = query(collection(db, 'workoutSchedules'), ...constraints, limit(150));
+    const q = query(collection(db, 'workoutSchedules'), ...constraints, limit(500));
     return onSnapshot(
       q,
       (snap) => {
@@ -1535,7 +1861,7 @@ export const firebaseScheduleService = {
       const traineeProfile = traineeSnap?.exists()
         ? (traineeSnap.data() as Trainee)
         : undefined;
-      const canonicalTraineeId = traineeProfile?.uid || traineeSnap?.id || input.traineeId;
+      const canonicalTraineeId = traineeSnap?.id || traineeProfile?.uid || input.traineeId;
       const normalizedTraineeEmail =
         traineeProfile?.email?.trim().toLowerCase() ??
         input.traineeEmail?.trim().toLowerCase();
@@ -2315,10 +2641,12 @@ export const firebaseMeasurementService = {
       if (traineeId) {
         const res = await fetchCollection<BodyMeasurement>(
           'bodyMeasurements',
-          [where('traineeId', '==', traineeId), orderBy('measurementDate', 'desc')],
+          [where('traineeId', '==', traineeId)],
           100
         );
-        return res.items;
+        return [...res.items].sort((a, b) =>
+          b.measurementDate.localeCompare(a.measurementDate)
+        );
       }
       if (allowedTraineeIds) {
         if (allowedTraineeIds.length === 0) return [];
@@ -2326,7 +2654,7 @@ export const firebaseMeasurementService = {
           allowedTraineeIds.map((tid) =>
             fetchCollection<BodyMeasurement>(
               'bodyMeasurements',
-              [where('traineeId', '==', tid), orderBy('measurementDate', 'desc')],
+              [where('traineeId', '==', tid)],
               50
             )
           )
@@ -2335,12 +2663,10 @@ export const firebaseMeasurementService = {
           .flatMap((b) => b.items)
           .sort((a, b) => b.measurementDate.localeCompare(a.measurementDate));
       }
-      const res = await fetchCollection<BodyMeasurement>(
-        'bodyMeasurements',
-        [orderBy('measurementDate', 'desc')],
-        100
+      const res = await fetchCollection<BodyMeasurement>('bodyMeasurements', [], 100);
+      return [...res.items].sort((a, b) =>
+        b.measurementDate.localeCompare(a.measurementDate)
       );
-      return res.items;
     } catch (err) {
       throw formatFirebaseError(err, 'Failed to fetch body measurements.');
     }
@@ -2429,9 +2755,9 @@ export const firebaseFeedbackService = {
       } else if (role === 'trainee' && uid) {
         constraints.push(where('traineeId', '==', uid));
       }
-      constraints.push(orderBy('submittedAt', 'desc'));
+      // Sort client-side so trainee dashboard Promise.all never fails on undeployed composite indexes.
       const res = await fetchCollection<ProgressFeedback>('progressFeedback', constraints, 100);
-      return res.items;
+      return [...res.items].sort((a, b) => b.submittedAt.localeCompare(a.submittedAt));
     } catch (err) {
       throw formatFirebaseError(err, 'Failed to fetch feedback records.');
     }
@@ -2677,9 +3003,3 @@ export const firebaseUserAdminService = {
     }
   },
 };
-
-export async function recordClientTimestampedActivityStub(): Promise<ActivityFeedItem[]> {
-  // Derived from recent logs/feedback when in Firebase mode; avoids duplicate collection writes.
-  void serverTimestamp;
-  return [];
-}

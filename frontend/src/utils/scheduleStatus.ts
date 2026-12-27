@@ -19,15 +19,47 @@ export function getLocalTimeZone(): string {
   }
 }
 
+/**
+ * Explicit shorthand alias mapping for mock/demo lookup only.
+ * Live Firebase Auth requires RFC-valid email syntax and rejects addresses
+ * without a TLD (e.g. `dharunrajavs@2006`). Never merges distinct real accounts.
+ */
+const DEMO_EMAIL_ALIASES: Record<string, string> = {
+  'dharunrajavs@2006': 'dharunrajavs2006@gmail.com',
+};
+
+export function normalizeTraineeEmail(email?: string): string {
+  const lowered = email?.trim().toLowerCase() ?? '';
+  if (!lowered) return '';
+  return DEMO_EMAIL_ALIASES[lowered] ?? lowered;
+}
+
+export function matchesTraineeProfile(
+  trainee: { id: string; uid?: string; userId?: string; email?: string },
+  userId?: string,
+  userEmail?: string
+): boolean {
+  if (
+    userId &&
+    (trainee.id === userId || trainee.uid === userId || trainee.userId === userId)
+  ) {
+    return true;
+  }
+  const normalizedUserEmail = normalizeTraineeEmail(userEmail);
+  return Boolean(
+    normalizedUserEmail && normalizeTraineeEmail(trainee.email) === normalizedUserEmail
+  );
+}
+
 export function matchesTraineeSchedule(
   schedule: Pick<WorkoutSchedule, 'traineeId' | 'traineeEmail'>,
   traineeIdSet: ReadonlySet<string>,
   traineeEmail?: string
 ): boolean {
   if (traineeIdSet.has(schedule.traineeId)) return true;
-  const normalized = traineeEmail?.trim().toLowerCase() ?? '';
+  const normalized = normalizeTraineeEmail(traineeEmail);
   return Boolean(
-    normalized && schedule.traineeEmail?.trim().toLowerCase() === normalized
+    normalized && normalizeTraineeEmail(schedule.traineeEmail) === normalized
   );
 }
 

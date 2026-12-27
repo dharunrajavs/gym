@@ -68,7 +68,7 @@ export function Sidebar({
       label: 'Workout Plans',
       to: '/workout-plans',
       icon: Dumbbell,
-      roles: ['trainer'],
+      roles: ['admin', 'trainer'],
     },
     {
       label: 'Workouts',
@@ -80,7 +80,7 @@ export function Sidebar({
       label: 'Nutrition Plans',
       to: '/nutrition-plans',
       icon: Apple,
-      roles: ['trainer', 'nutrition_professional'],
+      roles: ['admin', 'trainer', 'nutrition_professional'],
     },
     {
       label: 'Nutrition',
@@ -116,7 +116,7 @@ export function Sidebar({
       label: 'AI Insights',
       to: '/ai-insights',
       icon: Brain,
-      roles: ['trainer', 'nutrition_professional', 'trainee'],
+      roles: ['admin', 'trainer', 'nutrition_professional', 'trainee'],
     },
     {
       label: 'Feedback',

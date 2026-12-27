@@ -102,6 +102,8 @@ export function TraineeDashboard() {
   const [measurements, setMeasurements] = useState<BodyMeasurement[]>([]);
   const [feedback, setFeedback] = useState<ProgressFeedback[]>([]);
   const [nutritionPlan, setNutritionPlan] = useState<NutritionPlan | null>(null);
+  const [nutritionError, setNutritionError] = useState<string | null>(null);
+  const [nutritionSyncKey, setNutritionSyncKey] = useState(0);
   const [workoutPlan, setWorkoutPlan] = useState<WorkoutPlan | null>(null);
 
   // Inline Target Weight editor
@@ -138,17 +140,43 @@ export function TraineeDashboard() {
     }
   }, [loading, location.hash]);
 
+  const retryNutritionSync = useCallback(async () => {
+    setNutritionError(null);
+    setNutritionSyncKey((k) => k + 1);
+    try {
+      const nRes = await nutritionPlanService.list();
+      const idSet = new Set<string>(
+        [targetId, trainee?.id, trainee?.uid, trainee?.userId].filter(
+          (v): v is string => Boolean(v)
+        )
+      );
+      const approvedNutrition = nRes.data.filter(
+        (np) => (np.approvalStatus ?? '').trim().toLowerCase() === 'approved'
+      );
+      setNutritionPlan(
+        approvedNutrition.find((np) => np.id === trainee?.currentNutritionPlanId) ??
+          approvedNutrition.find((np) => np.assignedTraineeIds.some((id) => idSet.has(id))) ??
+          null
+      );
+      setNutritionError(null);
+    } catch (err) {
+      setNutritionError(
+        err instanceof Error ? err.message : 'Unable to load nutrition plan.'
+      );
+    }
+  }, [targetId, trainee]);
+
   const loadData = useCallback(async () => {
     setLoading(true);
     setError(null);
+    setNutritionError(null);
     try {
-      const [tRes, sRes, lRes, mRes, fbRes, nRes, wpRes] = await Promise.all([
+      const [tRes, sRes, lRes, mRes, fbRes, wpRes] = await Promise.all([
         traineeService.getById(targetId),
         scheduleService.list(),
         workoutLogService.list(),
         measurementService.list(targetId),
         feedbackService.list(),
-        nutritionPlanService.list(),
         workoutPlanService.list(),
       ]);
 
@@ -169,17 +197,31 @@ export function TraineeDashboard() {
       setLogs(lRes.data.filter((l) => idSet.has(l.traineeId)));
       setMeasurements(mRes.data);
       setFeedback(fbRes.data.filter((f) => idSet.has(f.traineeId)));
-      setNutritionPlan(
-        nRes.data.find((np) => np.id === profile.currentNutritionPlanId) ??
-          nRes.data.find((np) => np.assignedTraineeIds.some((id) => idSet.has(id))) ??
-          null
-      );
       setWorkoutPlan(
         wpRes.data.find((wp) => wp.id === profile.currentWorkoutPlanId) ??
           wpRes.data.find((wp) => wp.assignedTraineeIds.some((id) => idSet.has(id))) ??
           null
       );
       setIsSample(tRes.isSampleData);
+
+      // Isolate nutrition plan fetch so a listener/rule error never blanks out the dashboard.
+      try {
+        const nRes = await nutritionPlanService.list();
+        const approvedNutrition = nRes.data.filter(
+          (np) => (np.approvalStatus ?? '').trim().toLowerCase() === 'approved'
+        );
+        setNutritionPlan(
+          approvedNutrition.find((np) => np.id === profile.currentNutritionPlanId) ??
+            approvedNutrition.find((np) => np.assignedTraineeIds.some((id) => idSet.has(id))) ??
+            null
+        );
+        setNutritionError(null);
+      } catch (nErr) {
+        setNutritionError(
+          nErr instanceof Error ? nErr.message : 'Unable to load nutrition plan.'
+        );
+      }
+      setNutritionSyncKey((k) => k + 1);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load your dashboard.');
     } finally {
@@ -195,10 +237,9 @@ export function TraineeDashboard() {
       workoutLogService.list(),
       measurementService.list(targetId),
       feedbackService.list(),
-      nutritionPlanService.list(),
       workoutPlanService.list(),
     ])
-      .then(([tRes, sRes, lRes, mRes, fbRes, nRes, wpRes]) => {
+      .then(([tRes, sRes, lRes, mRes, fbRes, wpRes]) => {
         if (!active) return;
         const profile = tRes.data;
         const idSet = new Set<string>(
@@ -217,11 +258,6 @@ export function TraineeDashboard() {
         setLogs(lRes.data.filter((l) => idSet.has(l.traineeId)));
         setMeasurements(mRes.data);
         setFeedback(fbRes.data.filter((f) => idSet.has(f.traineeId)));
-        setNutritionPlan(
-          nRes.data.find((np) => np.id === profile.currentNutritionPlanId) ??
-            nRes.data.find((np) => np.assignedTraineeIds.some((id) => idSet.has(id))) ??
-            null
-        );
         setWorkoutPlan(
           wpRes.data.find((wp) => wp.id === profile.currentWorkoutPlanId) ??
             wpRes.data.find((wp) => wp.assignedTraineeIds.some((id) => idSet.has(id))) ??
@@ -229,6 +265,27 @@ export function TraineeDashboard() {
         );
         setIsSample(tRes.isSampleData);
         setError(null);
+
+        nutritionPlanService
+          .list()
+          .then((nRes) => {
+            if (!active) return;
+            const approvedNutrition = nRes.data.filter(
+              (np) => (np.approvalStatus ?? '').trim().toLowerCase() === 'approved'
+            );
+            setNutritionPlan(
+              approvedNutrition.find((np) => np.id === profile.currentNutritionPlanId) ??
+                approvedNutrition.find((np) => np.assignedTraineeIds.some((id) => idSet.has(id))) ??
+                null
+            );
+            setNutritionError(null);
+          })
+          .catch((nErr: unknown) => {
+            if (!active) return;
+            setNutritionError(
+              nErr instanceof Error ? nErr.message : 'Unable to load nutrition plan.'
+            );
+          });
       })
       .catch((err: unknown) => {
         if (!active) return;
@@ -272,9 +329,13 @@ export function TraineeDashboard() {
     const currentPlanId = trainee?.currentWorkoutPlanId;
     return workoutPlanService.subscribe(
       (next) => {
+        const assigned = next.filter((wp) =>
+          wp.assignedTraineeIds.some((id) => traineeIdSet.has(id))
+        );
         setWorkoutPlan(
-          next.find((wp) => wp.id === currentPlanId) ??
-            next.find((wp) => wp.assignedTraineeIds.some((id) => traineeIdSet.has(id))) ??
+          assigned.find((wp) => wp.id === currentPlanId) ??
+            assigned[0] ??
+            next.find((wp) => wp.id === currentPlanId) ??
             null
         );
       },
@@ -289,16 +350,32 @@ export function TraineeDashboard() {
     const currentNutritionId = trainee?.currentNutritionPlanId;
     const unsubNutrition = nutritionPlanService.subscribe(
       (next) => {
+        setNutritionError(null);
+        const assigned = next.filter(
+          (np) =>
+            (np.approvalStatus ?? '').trim().toLowerCase() === 'approved' &&
+            np.assignedTraineeIds.some((id) => traineeIdSet.has(id))
+        );
         setNutritionPlan(
-          next.find((np) => np.id === currentNutritionId) ??
-            next.find((np) => np.assignedTraineeIds.some((id) => traineeIdSet.has(id))) ??
+          assigned.find((np) => np.id === currentNutritionId) ??
+            assigned[0] ??
+            next.find(
+              (np) =>
+                (np.approvalStatus ?? '').trim().toLowerCase() === 'approved' &&
+                np.id === currentNutritionId
+            ) ??
             null
         );
       },
       (err) => {
-        notify.error('Live nutrition plan sync interrupted', err.message);
+        setNutritionError(err.message);
       }
     );
+    return unsubNutrition;
+  }, [nutritionSyncKey, targetId, trainee?.currentNutritionPlanId, traineeIdSet]);
+
+  useEffect(() => {
+    if (!targetId) return;
     const unsubLogs = workoutLogService.subscribe(
       (next) => {
         setLogs(next.filter((l) => traineeIdSet.has(l.traineeId)));
@@ -307,11 +384,8 @@ export function TraineeDashboard() {
         notify.error('Live workout log sync interrupted', err.message);
       }
     );
-    return () => {
-      unsubNutrition();
-      unsubLogs();
-    };
-  }, [targetId, trainee?.currentNutritionPlanId, traineeIdSet]);
+    return unsubLogs;
+  }, [targetId, traineeIdSet]);
 
   const effectiveSchedules = useMemo(
     () =>
@@ -501,8 +575,7 @@ export function TraineeDashboard() {
       const rankDiff = STATUS_PRIORITY[a.status] - STATUS_PRIORITY[b.status];
       if (aActive === 0 && rankDiff !== 0) return rankDiff;
       return `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`);
-    })
-    .slice(0, 4);
+    });
 
   const chartData = [...measurements]
     .sort((a, b) => a.measurementDate.localeCompare(b.measurementDate))
@@ -875,9 +948,24 @@ export function TraineeDashboard() {
             </Link>
           </div>
           {upcomingSchedule.length === 0 ? (
-            <EmptyState title="No upcoming sessions" description="Check back with your trainer." />
+            workoutPlan ? (
+              <div className="space-y-2.5 rounded-xl border border-emerald-500/25 bg-emerald-950/15 p-3.5 text-xs">
+                <p className="font-semibold text-zinc-100">{workoutPlan.name}</p>
+                <p className="text-zinc-400">
+                  Assigned plan ({workoutPlan.exercises.length} exercise(s)) — no time slot scheduled yet.
+                </p>
+                <Link
+                  to="/trainee/workouts"
+                  className="inline-block font-medium text-red-400 hover:underline"
+                >
+                  Open Workouts →
+                </Link>
+              </div>
+            ) : (
+              <EmptyState title="No upcoming sessions" description="Check back with your trainer." />
+            )
           ) : (
-            <div className="space-y-3">
+            <div className="max-h-96 space-y-3 overflow-y-auto pr-1">
               {upcomingSchedule.map((item) => {
                 const rawItem = schedules.find((s) => s.id === item.id) ?? item;
                 return (
@@ -1005,7 +1093,23 @@ export function TraineeDashboard() {
               <p className="text-xs text-zinc-400">No feedback notes recorded yet.</p>
             )}
 
-            {nutritionPlan ? (
+            {nutritionError ? (
+              <div
+                role="alert"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-950/25 p-3 text-xs text-amber-200"
+              >
+                <span className="min-w-0 flex-1">
+                  Nutrition sync interrupted: {nutritionError}
+                </span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void retryNutritionSync()}
+                >
+                  Retry
+                </Button>
+              </div>
+            ) : nutritionPlan ? (
               <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/20 p-3 space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-300">

@@ -14,6 +14,7 @@ import { CalendarDays, ChevronLeft, ChevronRight, Clock, MapPin, Plus } from 'lu
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import type { Resolver } from 'react-hook-form';
+import { Link } from 'react-router-dom';
 import { z } from 'zod';
 import {
   Button,
@@ -63,7 +64,9 @@ import {
   getLocalTimeZone,
   getScheduleDisplayBadge,
   getScheduleTimePhase,
+  matchesTraineeProfile,
   matchesTraineeSchedule,
+  normalizeTraineeEmail,
   resolveEffectiveScheduleStatus,
   validateScheduleSlot,
   validateStatusTransition,
@@ -145,7 +148,7 @@ export function SchedulePage() {
   }, []);
 
   const userId = user?.id;
-  const userEmail = user?.email?.trim().toLowerCase() ?? '';
+  const userEmail = normalizeTraineeEmail(user?.email);
   const userRole = user?.role;
 
   const myTraineeIdSet = useMemo(() => {
@@ -153,12 +156,7 @@ export function SchedulePage() {
     if (userId) ids.add(userId);
     if (userRole === 'trainee') {
       for (const t of trainees) {
-        const matchesSelf =
-          t.id === userId ||
-          t.uid === userId ||
-          t.userId === userId ||
-          (userEmail && t.email.trim().toLowerCase() === userEmail);
-        if (matchesSelf) {
+        if (matchesTraineeProfile(t, userId, userEmail)) {
           ids.add(t.id);
           if (t.uid) ids.add(t.uid);
           if (t.userId) ids.add(t.userId);
@@ -177,12 +175,7 @@ export function SchedulePage() {
         const ids = new Set<string>();
         if (userId) ids.add(userId);
         for (const t of loadedTrainees) {
-          const matchesSelf =
-            t.id === userId ||
-            t.uid === userId ||
-            t.userId === userId ||
-            (userEmail && t.email.trim().toLowerCase() === userEmail);
-          if (matchesSelf) {
+          if (matchesTraineeProfile(t, userId, userEmail)) {
             ids.add(t.id);
             if (t.uid) ids.add(t.uid);
             if (t.userId) ids.add(t.userId);
@@ -348,9 +341,20 @@ export function SchedulePage() {
   const upcomingSessions = useMemo(() => {
     return [...effectiveSchedules]
       .filter((s) => s.date >= todayIso && (s.status === 'scheduled' || s.status === 'in_progress'))
-      .sort((a, b) => `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`))
-      .slice(0, 6);
+      .sort((a, b) => `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`));
   }, [effectiveSchedules, todayIso]);
+
+  const assignedTraineePlans = useMemo(() => {
+    if (userRole !== 'trainee') return [];
+    const matchedProfile = trainees.find((t) =>
+      matchesTraineeProfile(t, userId, userEmail)
+    );
+    return plans.filter(
+      (p) =>
+        p.id === matchedProfile?.currentWorkoutPlanId ||
+        p.assignedTraineeIds.some((id) => myTraineeIdSet.has(id))
+    );
+  }, [myTraineeIdSet, plans, trainees, userEmail, userId, userRole]);
 
   const navigateRange = (dir: -1 | 1) => {
     if (viewMode === 'month') {
@@ -387,7 +391,7 @@ export function SchedulePage() {
       presetDate && presetDate >= todayIso ? presetDate : todayIso;
     const { date: defaultDate, startTime, endTime } = getDefaultFutureStartEnd(chosenDate);
     reset({
-      traineeId: trainees[0]?.id ?? '',
+      traineeId: trainees.length === 1 ? trainees[0].id : '',
       trainerId: user?.role === 'trainer' ? user.id : trainers[0]?.id ?? '',
       workoutPlanId: plans[0]?.id ?? '',
       sessionTitle: '',
@@ -515,7 +519,7 @@ export function SchedulePage() {
           ...values,
           status: 'scheduled',
           trainerId: effectiveTrainerId,
-          traineeId: trainee?.uid || trainee?.id || values.traineeId,
+          traineeId: trainee?.id || trainee?.uid || values.traineeId,
           ...(trainee?.email ? { traineeEmail: trainee.email.trim().toLowerCase() } : {}),
           traineeName: trainee?.name ?? 'Trainee',
           trainerName: effectiveTrainerName,
@@ -526,7 +530,10 @@ export function SchedulePage() {
             ? prev.map((s) => (s.id === res.data.id ? res.data : s))
             : [res.data, ...prev]
         );
-        notify.success('Workout session scheduled');
+        notify.success(
+          'Workout session scheduled',
+          `Assigned to ${res.data.traineeName}${res.data.traineeEmail ? ` (${res.data.traineeEmail})` : ''} on ${formatDate(res.data.date)} (${formatTimeRange12Hour(res.data.startTime, res.data.endTime)}).`
+        );
       }
       setFormOpen(false);
     } catch (err) {
@@ -886,10 +893,14 @@ export function SchedulePage() {
               {upcomingSessions.length === 0 ? (
                 <EmptyState
                   title="Nothing upcoming"
-                  description="Upcoming workout sessions will appear here."
+                  description={
+                    userRole === 'trainee' && assignedTraineePlans.length > 0
+                      ? 'No time-slot session is scheduled yet — see your assigned workout plan(s) below.'
+                      : 'Upcoming workout sessions will appear here.'
+                  }
                 />
               ) : (
-                <div className="space-y-3">
+                <div className="max-h-[460px] space-y-3 overflow-y-auto pr-1">
                   {upcomingSessions.map((s) => {
                     const rawSession = schedules.find((item) => item.id === s.id) ?? s;
                     return (
@@ -950,6 +961,33 @@ export function SchedulePage() {
                   })}
                 </div>
               )}
+              {userRole === 'trainee' && assignedTraineePlans.length > 0 && (
+                <div className="mt-4 space-y-2 border-t border-zinc-800 pt-3">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-semibold uppercase tracking-wider text-zinc-400">
+                      Assigned Workout Plans
+                    </span>
+                    <Link
+                      to="/trainee/workouts"
+                      className="font-medium text-red-400 hover:underline"
+                    >
+                      Open Workouts →
+                    </Link>
+                  </div>
+                  {assignedTraineePlans.map((plan) => (
+                    <Link
+                      key={plan.id}
+                      to="/trainee/workouts"
+                      className="block rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2 text-xs transition-colors hover:border-red-500/40"
+                    >
+                      <p className="truncate font-semibold text-zinc-100">{plan.name}</p>
+                      <p className="text-[11px] text-zinc-400">
+                        {plan.exercises.length} exercise(s) • v{plan.version}
+                      </p>
+                    </Link>
+                  ))}
+                </div>
+              )}
             </Card>
           </div>
         </div>
@@ -985,6 +1023,11 @@ export function SchedulePage() {
                 <dt className="text-zinc-500">Assigned Trainee</dt>
                 <dd className="mt-0.5 font-semibold text-zinc-100">
                   {detailSession.traineeName}
+                  {detailSession.traineeEmail && (
+                    <span className="block text-[11px] font-normal text-zinc-400">
+                      {detailSession.traineeEmail}
+                    </span>
+                  )}
                 </dd>
               </div>
               <div>
@@ -1203,10 +1246,27 @@ export function SchedulePage() {
           />
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            {!editingSession && trainees.length === 0 && (
+              <div
+                role="alert"
+                className="sm:col-span-2 rounded-xl border border-amber-500/30 bg-amber-950/30 px-3.5 py-2.5 text-xs text-amber-200"
+              >
+                No trainees are assigned to your coach account yet. Ask an Admin to assign a trainee under <strong>Trainees</strong> before scheduling a session.
+              </div>
+            )}
             <Select
               label="Trainee"
-              placeholder={trainees.length === 0 ? 'No assigned trainees found' : undefined}
-              options={trainees.map((t) => ({ value: t.id, label: t.name }))}
+              placeholder={trainees.length === 0 ? 'No assigned trainees found' : 'Select a trainee...'}
+              disabled={Boolean(editingSession) && user?.role === 'trainer'}
+              hint={
+                editingSession && user?.role === 'trainer'
+                  ? 'Reassigning a trainee requires creating a new session or admin approval.'
+                  : undefined
+              }
+              options={trainees.map((t) => ({
+                value: t.id,
+                label: t.email ? `${t.name} (${t.email})` : t.name,
+              }))}
               error={errors.traineeId?.message}
               required
               {...register('traineeId')}
@@ -1309,7 +1369,11 @@ export function SchedulePage() {
             <Button variant="outline" onClick={() => setFormOpen(false)}>
               Cancel
             </Button>
-            <Button type="submit" isLoading={isSubmitting}>
+            <Button
+              type="submit"
+              isLoading={isSubmitting}
+              disabled={!editingSession && trainees.length === 0}
+            >
               {editingSession ? 'Save Session' : 'Create Session'}
             </Button>
           </div>

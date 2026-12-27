@@ -1,6 +1,7 @@
 """FastAPI routers for PulseTrack fitness analytics and role assistant."""
 from __future__ import annotations
 
+import hmac
 import os
 from typing import Any, Dict
 
@@ -12,20 +13,45 @@ from app.schemas.analytics import (
     RoleAssistantRequest,
 )
 from app.services.analysis_service import run_trainee_analysis
+from app.services.gemini_explainer import get_gemini_settings
 from app.services.role_assistant import run_role_assistant
 
 router = APIRouter()
 
 
+_LOCAL_ENVS = {"", "dev", "development", "local", "test"}
+
+
 def verify_service_token(x_service_token: str = Header(default="")) -> None:
-    expected = os.environ.get("AI_SERVICE_TOKEN", "")
-    if expected and x_service_token != expected:
+    """Enforce X-Service-Token when set, and fail closed outside local/dev/test envs."""
+    app_env = (
+        os.environ.get("APP_ENV")
+        or os.environ.get("ENV")
+        or "development"
+    ).strip().lower()
+    expected = os.environ.get("AI_SERVICE_TOKEN", "").strip()
+
+    if not expected:
+        if app_env not in _LOCAL_ENVS:
+            raise HTTPException(
+                status_code=503,
+                detail="AI_SERVICE_TOKEN must be configured for non-local deployments.",
+            )
+        return
+
+    if not hmac.compare_digest(x_service_token, expected):
         raise HTTPException(status_code=401, detail="Unauthorized service token")
 
 
 @router.get("/health", response_model=HealthResponse)
 def health() -> HealthResponse:
-    return HealthResponse(status="ok")
+    settings = get_gemini_settings()
+    return HealthResponse(
+        status="ok",
+        service="pulsetrack-analytics",
+        gemini_model=settings.model,
+        gemini_api_key_configured=settings.api_key is not None,
+    )
 
 
 @router.post("/analyze/progress", dependencies=[Depends(verify_service_token)])

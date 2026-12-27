@@ -37,9 +37,24 @@ import {
 import { resolveCurrentFirebaseUser } from './firebaseService';
 import { generateId, getMockDb, saveMockDb } from './mockStore';
 
-export const AI_SERVICE_URL = (
-  (import.meta.env.VITE_AI_SERVICE_URL as string | undefined) || 'http://127.0.0.1:8000'
-).replace(/\/+$/, '');
+const configuredAiServiceUrl = (
+  import.meta.env.VITE_AI_SERVICE_URL as string | undefined
+)?.trim();
+
+const isLoopbackUrl = (url: string) =>
+  /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(url);
+
+const isPublicBrowserHost =
+  typeof window !== 'undefined' &&
+  window.location.hostname !== 'localhost' &&
+  window.location.hostname !== '127.0.0.1';
+
+export const AI_SERVICE_URL =
+  configuredAiServiceUrl && !(isPublicBrowserHost && isLoopbackUrl(configuredAiServiceUrl))
+    ? configuredAiServiceUrl.replace(/\/+$/, '')
+    : import.meta.env.DEV
+      ? 'http://127.0.0.1:8000'
+      : '';
 
 const AI_SERVICE_TOKEN = (import.meta.env.VITE_AI_SERVICE_TOKEN as string | undefined) || '';
 
@@ -190,6 +205,12 @@ async function callFastApiProgressEngine(
     return { result: res.data, source: 'cloud-function' };
   }
 
+  if (!AI_SERVICE_URL) {
+    throw new Error(
+      'AI analytics service is not configured for this hosted deployment. Set VITE_AI_SERVICE_URL to a hosted HTTPS FastAPI endpoint or enable Cloud Functions proxy.'
+    );
+  }
+
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (AI_SERVICE_TOKEN) {
     headers['X-Service-Token'] = AI_SERVICE_TOKEN;
@@ -221,9 +242,17 @@ async function callFastApiProgressEngine(
 
 export const aiAnalysisService = {
   async checkHealth(): Promise<{ online: boolean; url: string }> {
+    if (!AI_SERVICE_URL) {
+      return { online: false, url: '' };
+    }
     try {
       const res = await fetch(`${AI_SERVICE_URL}/health`);
-      return { online: res.ok, url: AI_SERVICE_URL };
+      if (!res.ok) return { online: false, url: AI_SERVICE_URL };
+      const data = (await res.json().catch(() => null)) as { service?: string } | null;
+      return {
+        online: data?.service === 'pulsetrack-analytics',
+        url: AI_SERVICE_URL,
+      };
     } catch {
       return { online: false, url: AI_SERVICE_URL };
     }
@@ -388,6 +417,27 @@ export const aiAnalysisService = {
         trend_summary: `Demo mode summary: ${completed}/${eligible} completed (${adherencePct !== null ? `${adherencePct}%` : 'N/A'}), ${missed} missed, ${unreported} unreported.`,
         review_flags: flags,
         suggested_trainer_actions: flags.map((f) => f.suggested_action),
+        generative_ai_output: {
+          overall_summary: `Demo mode summary: ${completed}/${eligible} completed (${adherencePct !== null ? `${adherencePct}%` : 'N/A'}), ${missed} missed, ${unreported} unreported.`,
+          main_findings: [
+            `Completed ${completed} of ${eligible} eligible workout(s)${adherencePct !== null ? ` (${adherencePct}% adherence).` : '.'}`,
+            `Confirmed missed: ${missed}; excused: ${excused}; unreported (kept separate from missed): ${unreported}.`,
+          ],
+          progress_explanation:
+            params.measurements.length > 0
+              ? 'Demo mode displays recorded measurements without running Python OLS regression.'
+              : 'No body measurement records were available in this window.',
+          potential_issues: flags.map((f) => `[${f.priority}] ${f.category}: ${f.explanation}`),
+          follow_up_suggestions: flags.map((f) => f.suggested_action),
+          data_limitations: [
+            'Generated locally in Demo/Mock mode (connect Firebase + FastAPI + optional GEMINI_API_KEY for live Gemini summaries).',
+          ],
+          provider: 'deterministic_fallback',
+          model: null,
+          fallback_reason: 'demo_mock_mode',
+          disclaimer:
+            'This report provides automated fitness monitoring and decision-support insights based solely on verified input data. It does not diagnose medical conditions and does not modify workout or nutrition plans. The trainer makes all final decisions.',
+        },
       };
 
       const alerts: AiAlertRecord[] = [];
@@ -1051,6 +1101,11 @@ export const roleAiService = {
       const res = await fn(scopedReq);
       result = { ...res.data, source: 'cloud-function' };
     } else {
+      if (!AI_SERVICE_URL) {
+        throw new Error(
+          'AI analytics service is not configured for this hosted deployment. Set VITE_AI_SERVICE_URL to a hosted HTTPS FastAPI endpoint or enable Cloud Functions proxy.'
+        );
+      }
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (AI_SERVICE_TOKEN) {
         headers['X-Service-Token'] = AI_SERVICE_TOKEN;

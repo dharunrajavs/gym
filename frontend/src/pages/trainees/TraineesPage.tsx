@@ -121,6 +121,7 @@ export function TraineesPage() {
     handleSubmit,
     reset,
     setValue,
+    setError: setFormError,
     formState: { errors, isSubmitting },
   } = useForm<TraineeFormValues>({
     resolver: zodResolver(traineeFormSchema) as Resolver<TraineeFormValues>,
@@ -285,6 +286,20 @@ export function TraineesPage() {
 
       const normalizedEmail = values.email.trim().toLowerCase();
       const normalizedPhone = normalizePhoneNumber(values.phone);
+
+      const duplicatePhone = normalizedPhone
+        ? trainees.find(
+            (t) =>
+              t.id !== editingTrainee?.id &&
+              normalizePhoneNumber(t.phone ?? '') === normalizedPhone
+          )
+        : undefined;
+      if (duplicatePhone) {
+        const message = `This phone number is already registered to ${duplicatePhone.name}.`;
+        setFormError('phone', { type: 'manual', message });
+        notify.error('Duplicate phone number', message);
+        return;
+      }
 
       if (editingTrainee) {
         const res = await traineeService.update(editingTrainee.id, {

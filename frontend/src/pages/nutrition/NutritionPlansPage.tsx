@@ -50,6 +50,10 @@ import {
   formatDate,
   MEAL_CATEGORY_LABELS,
 } from '../../utils/formatters';
+import {
+  matchesTraineeProfile,
+  normalizeTraineeEmail,
+} from '../../utils/scheduleStatus';
 
 const MEAL_CATEGORIES: MealCategory[] = [
   'breakfast',
@@ -110,12 +114,17 @@ export function NutritionPlansPage() {
     user?.role === 'nutrition_professional';
   const canApprove =
     user?.role === 'admin' || user?.role === 'nutrition_professional';
+  const canModifyPlan = (plan: NutritionPlan) =>
+    user?.role === 'admin' ||
+    user?.role === 'nutrition_professional' ||
+    (user?.role === 'trainer' && (!plan.createdById || plan.createdById === user.id));
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [isSample, setIsSample] = useState(true);
 
   const [plans, setPlans] = useState<NutritionPlan[]>([]);
+  const [nutritionSyncKey, setNutritionSyncKey] = useState(0);
   const [trainees, setTrainees] = useState<Trainee[]>([]);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
@@ -125,6 +134,7 @@ export function NutritionPlansPage() {
   const [editingPlan, setEditingPlan] = useState<NutritionPlan | null>(null);
   const [assignTarget, setAssignTarget] = useState<NutritionPlan | null>(null);
   const [selectedTraineeIds, setSelectedTraineeIds] = useState<string[]>([]);
+  const [assignSaving, setAssignSaving] = useState(false);
   const [approveTarget, setApproveTarget] = useState<NutritionPlan | null>(null);
   const [approveLoading, setApproveLoading] = useState(false);
 
@@ -141,18 +151,14 @@ export function NutritionPlansPage() {
   const { fields } = useFieldArray({ control, name: 'meals' });
 
   const userId = user?.id;
-  const userEmail = user?.email?.trim().toLowerCase() ?? '';
+  const userEmail = normalizeTraineeEmail(user?.email);
   const userRole = user?.role;
 
   const filterVisiblePlans = useCallback(
     (loadedPlans: NutritionPlan[], loadedTrainees: Trainee[]) => {
       if (userRole !== 'trainee' || !userId) return loadedPlans;
-      const matchedProfile = loadedTrainees.find(
-        (t) =>
-          t.id === userId ||
-          t.uid === userId ||
-          t.userId === userId ||
-          (userEmail && t.email.trim().toLowerCase() === userEmail)
+      const matchedProfile = loadedTrainees.find((t) =>
+        matchesTraineeProfile(t, userId, userEmail)
       );
       const ids = new Set<string>(
         [userId, matchedProfile?.id, matchedProfile?.uid, matchedProfile?.userId].filter(
@@ -161,9 +167,9 @@ export function NutritionPlansPage() {
       );
       return loadedPlans.filter(
         (p) =>
-          p.id === matchedProfile?.currentNutritionPlanId ||
-          p.assignedTraineeIds.some((id) => ids.has(id)) ||
-          p.approvalStatus === 'approved'
+          (p.approvalStatus ?? '').trim().toLowerCase() === 'approved' &&
+          (p.id === matchedProfile?.currentNutritionPlanId ||
+            p.assignedTraineeIds.some((id) => ids.has(id)))
       );
     },
     [userEmail, userId, userRole]
@@ -180,6 +186,7 @@ export function NutritionPlansPage() {
       setPlans(filterVisiblePlans(npRes.data, tRes.data));
       setTrainees(tRes.data);
       setIsSample(npRes.isSampleData);
+      setNutritionSyncKey((k) => k + 1);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load nutrition plans.');
     } finally {
@@ -219,7 +226,7 @@ export function NutritionPlansPage() {
         notify.error('Live nutrition plan sync interrupted', err.message);
       }
     );
-  }, [filterVisiblePlans, trainees, userId]);
+  }, [filterVisiblePlans, nutritionSyncKey, trainees, userId]);
 
   const filteredPlans = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -379,10 +386,20 @@ export function NutritionPlansPage() {
 
   const handleAssignSave = async () => {
     if (!assignTarget) return;
-    const res = await nutritionPlanService.assignToTrainees(assignTarget.id, selectedTraineeIds);
-    setPlans((prev) => prev.map((p) => (p.id === res.data.id ? res.data : p)));
-    notify.success('Nutrition plan assigned');
-    setAssignTarget(null);
+    setAssignSaving(true);
+    try {
+      const res = await nutritionPlanService.assignToTrainees(assignTarget.id, selectedTraineeIds);
+      setPlans((prev) => prev.map((p) => (p.id === res.data.id ? res.data : p)));
+      notify.success(
+        'Nutrition plan assigned',
+        `${res.data.assignedTraineeIds.length} trainee(s) assigned.`
+      );
+      setAssignTarget(null);
+    } catch (err) {
+      notify.error(err instanceof Error ? err.message : 'Unable to assign nutrition plan.');
+    } finally {
+      setAssignSaving(false);
+    }
   };
 
   const handleConfirmApprove = async () => {
@@ -396,7 +413,12 @@ export function NutritionPlansPage() {
         user?.role === 'admin' ? 'Studio Clinical & Program Oversight' : undefined
       );
       setPlans((prev) => prev.map((p) => (p.id === res.data.id ? res.data : p)));
-      notify.success('Nutrition plan approved', `"${res.data.name}" is now approved.`);
+      notify.success(
+        'Nutrition plan approved',
+        res.data.assignedTraineeIds.length > 0
+          ? `"${res.data.name}" is now visible to ${res.data.assignedTraineeIds.length} assigned trainee(s).`
+          : `"${res.data.name}" is approved. Click Assign to share it with trainees.`
+      );
       setApproveTarget(null);
     } catch (err) {
       notify.error(err instanceof Error ? err.message : 'Approval failed.');
@@ -548,14 +570,16 @@ export function NutritionPlansPage() {
                       >
                         Assign
                       </Button>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        leftIcon={<Edit2 className="h-3.5 w-3.5" />}
-                        onClick={() => openEdit(plan)}
-                      >
-                        Edit
-                      </Button>
+                      {canModifyPlan(plan) && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          leftIcon={<Edit2 className="h-3.5 w-3.5" />}
+                          onClick={() => openEdit(plan)}
+                        >
+                          Edit
+                        </Button>
+                      )}
                     </>
                   )}
                   {canApprove && plan.approvalStatus !== 'approved' && (
@@ -683,10 +707,27 @@ export function NutritionPlansPage() {
             />
             <Select
               label="Approval status"
-              options={Object.entries(APPROVAL_STATUS_LABELS).map(([value, label]) => ({
-                value,
-                label,
-              }))}
+              options={Object.entries(APPROVAL_STATUS_LABELS)
+                .filter(([value]) => {
+                  if (canApprove) return true;
+                  if (value === 'draft' || value === 'pending_review') return true;
+                  return editingPlan?.approvalStatus === value;
+                })
+                .map(([value, label]) => ({
+                  value,
+                  label,
+                }))}
+              disabled={
+                !canApprove &&
+                editingPlan !== null &&
+                editingPlan.approvalStatus !== 'draft' &&
+                editingPlan.approvalStatus !== 'pending_review'
+              }
+              hint={
+                !canApprove
+                  ? 'Trainers submit plans as Draft or Pending Review; admins or nutrition professionals approve.'
+                  : undefined
+              }
               {...register('approvalStatus')}
             />
             <Input
@@ -798,6 +839,15 @@ export function NutritionPlansPage() {
         size="md"
       >
         <div className="space-y-4">
+          {userRole === 'trainer' &&
+            assignTarget &&
+            assignTarget.assignedTraineeIds.some(
+              (id) => !trainees.some((t) => t.id === id || t.uid === id || t.userId === id)
+            ) && (
+              <p className="rounded-lg border border-zinc-800 bg-zinc-950/70 px-3 py-2 text-xs text-zinc-400">
+                Trainees assigned under other coaches remain preserved when you save.
+              </p>
+            )}
           <div className="max-h-72 space-y-2 overflow-y-auto">
             {trainees
               .filter((t) => t.status === 'active')
@@ -812,7 +862,10 @@ export function NutritionPlansPage() {
                   >
                     <div>
                       <p className="font-medium text-zinc-100">{t.name}</p>
-                      <p className="text-xs text-zinc-400">{FITNESS_GOAL_LABELS[t.fitnessGoal]}</p>
+                      <p className="text-xs text-zinc-400">
+                        {t.email ? `${t.email} • ` : ''}
+                        {FITNESS_GOAL_LABELS[t.fitnessGoal]}
+                      </p>
                     </div>
                     <input
                       type="checkbox"
@@ -832,7 +885,9 @@ export function NutritionPlansPage() {
             <Button variant="outline" onClick={() => setAssignTarget(null)}>
               Cancel
             </Button>
-            <Button onClick={() => void handleAssignSave()}>Save Assignments</Button>
+            <Button isLoading={assignSaving} onClick={() => void handleAssignSave()}>
+              Save Assignments
+            </Button>
           </div>
         </div>
       </Modal>
@@ -843,7 +898,11 @@ export function NutritionPlansPage() {
         onClose={() => setApproveTarget(null)}
         onConfirm={() => void handleConfirmApprove()}
         title="Approve Nutrition Plan"
-        message={`Confirm administrator approval for "${approveTarget?.name ?? ''}"? Once approved, this nutrition plan is marked ready for trainee assignment.`}
+        message={
+          approveTarget && approveTarget.assignedTraineeIds.length === 0
+            ? `Confirm administrator approval for "${approveTarget.name}"? 0 trainees are currently assigned — after approving, click Assign so trainees can view this plan.`
+            : `Confirm administrator approval for "${approveTarget?.name ?? ''}"? Once approved, ${approveTarget?.assignedTraineeIds.length ?? 0} assigned trainee(s) will see it immediately.`
+        }
         confirmLabel="Approve Plan"
         variant="primary"
         isLoading={approveLoading}
